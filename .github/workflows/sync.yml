@@ -1,0 +1,99 @@
+name: Sync AWSS3
+on:
+  schedule:
+    - cron: '25 1 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: AWS SDK version (empty for latest stable)
+        required: false
+        type: string
+  pull_request:
+
+permissions:
+  contents: read
+concurrency:
+  group: sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.select.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: select
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERSION" ]]; then
+            VERSION=$(git ls-remote --tags --refs https://github.com/awslabs/aws-sdk-swift.git |
+              sed -nE 's|.*refs/tags/([0-9]+\.[0-9]+\.[0-9]+)$|\1|p' |
+              sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if git show-ref --verify --quiet "refs/tags/$VERSION"; then
+            echo "Already published $VERSION"
+            exit 0
+          fi
+          python3 - "$VERSION" <<'PY'
+          import sys
+          current = open("UPSTREAM").readline().strip()
+          if tuple(map(int, sys.argv[1].split("."))) < tuple(map(int, current.split("."))):
+              sys.exit("Refusing to downgrade main")
+          PY
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - if: steps.select.outputs.version
+        env:
+          VERSION: ${{ steps.select.outputs.version }}
+        run: scripts/sync.sh "$VERSION"
+      - if: github.event_name == 'pull_request' || steps.select.outputs.version
+        run: |
+          swift package dump-package > "$RUNNER_TEMP/manifest.json"
+          python3 scripts/verify.py "$RUNNER_TEMP/manifest.json"
+          swift build --target AWSS3
+          swift test --filter DataExtensionTests
+      - if: steps.select.outputs.version
+        run: |
+          git add -A -- Sources Package.swift LICENSE NOTICE THIRD-PARTY-LICENSES UPSTREAM
+          git diff --cached --binary > "$RUNNER_TEMP/sdk.patch"
+      - if: steps.select.outputs.version
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk
+          path: ${{ runner.temp }}/sdk.patch
+          retention-days: 1
+
+  publish:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.check.outputs.version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+          path: ${{ runner.temp }}
+      - env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [[ -s "$RUNNER_TEMP/sdk.patch" ]]; then
+            git apply --index --include='Sources/*' --include=Package.swift --include=LICENSE \
+              --include=NOTICE --include=THIRD-PARTY-LICENSES --include=UPSTREAM "$RUNNER_TEMP/sdk.patch"
+          fi
+          test "$(head -1 UPSTREAM)" = "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git diff --cached --quiet || git commit -m "Sync AWSS3 $VERSION"
+          git tag "$VERSION"
+          git push --atomic origin HEAD:main "refs/tags/$VERSION"
