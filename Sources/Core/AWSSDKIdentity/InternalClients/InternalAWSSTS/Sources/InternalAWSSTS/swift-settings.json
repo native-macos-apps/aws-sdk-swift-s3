@@ -1,0 +1,8 @@
+{
+    "service": "com.amazonaws.sts#AWSSecurityTokenServiceV20110615",
+    "internalClient": true,
+    "operations": [
+        "com.amazonaws.sts#AssumeRole",
+        "com.amazonaws.sts#AssumeRoleWithWebIdentity"
+    ]
+}

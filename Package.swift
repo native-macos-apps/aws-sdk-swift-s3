@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.0
 
 //
 // Copyright Amazon.com Inc. or its affiliates.
@@ -15,8 +15,8 @@ import PackageDescription
 
 // MARK: - Dynamic Content
 
-let clientRuntimeVersion: Version = "0.205.0"
-let crtVersion: Version = "0.58.1"
+let clientRuntimeVersion: Version = "0.281.0"
+let crtVersion: Version = "0.64.3"
 
 let excludeRuntimeUnitTests = false
 
@@ -31,7 +31,7 @@ private let serviceClientData: [ServiceClientData] = [
     .init(
         "InternalAWSCognitoIdentity",
         "cognito-identity.json",
-        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyJSON, .SmithyReadWrite, .SmithyRetries, .SmithyRetriesAPI, .SmithyTimestamps],
+        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyAWSJSON, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyRetries, .SmithyRetriesAPI],
         .internalUse
     ),
     .init(
@@ -49,7 +49,7 @@ private let serviceClientData: [ServiceClientData] = [
     .init(
         "InternalAWSSTS",
         "sts.json",
-        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyFormURL, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyReadWrite, .SmithyRetries, .SmithyRetriesAPI, .SmithyTimestamps, .SmithyXML],
+        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyAWSQuery, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyRetries, .SmithyRetriesAPI],
         .internalUse
     ),
     .init(
@@ -81,6 +81,12 @@ extension Target.Dependency {
     // Smithy modules
     static var ClientRuntime: Self { .product(name: "ClientRuntime", package: "smithy-swift") }
     static var Smithy: Self { .product(name: "Smithy", package: "smithy-swift") }
+    static var SmithyAWSJSON: Self { .product(name: "SmithyAWSJSON", package: "smithy-swift") }
+    static var SmithyAWSQuery: Self { .product(name: "SmithyAWSQuery", package: "smithy-swift") }
+    static var SmithyEC2Query: Self { .product(name: "SmithyEC2Query", package: "smithy-swift") }
+    static var SmithyRPCv2CBOR: Self { .product(name: "SmithyRPCv2CBOR", package: "smithy-swift") }
+    static var SmithyRestJSON1: Self { .product(name: "SmithyRestJSON1", package: "smithy-swift") }
+    static var SmithyRestXML: Self { .product(name: "SmithyRestXML", package: "smithy-swift") }
     static var SmithyCBOR: Self { .product(name: "SmithyCBOR", package: "smithy-swift") }
     static var SmithyChecksumsAPI: Self { .product(name: "SmithyChecksumsAPI", package: "smithy-swift") }
     static var SmithyChecksums: Self { .product(name: "SmithyChecksums", package: "smithy-swift") }
@@ -104,15 +110,20 @@ extension Target.Dependency {
     static var SmithyXML: Self { .product(name: "SmithyXML", package: "smithy-swift") }
 }
 
+extension Target.PluginUsage {
+    // Smithy plugins
+    static var SmithyCodeGeneratorPlugin: Self { .plugin(name: "SmithyCodeGeneratorPlugin", package: "smithy-swift") }
+}
+
 // MARK: Base Package
 
 let package = Package(
     name: "aws-sdk-swift",
     platforms: [
-        .macOS(.v12),
-        .iOS(.v13),
-        .tvOS(.v13),
-        .watchOS(.v6)
+        .macOS(.v11),
+        .iOS(.v15),
+        .tvOS(.v15),
+        .watchOS(.v8),
     ],
     products:
         runtimeProducts +
@@ -169,7 +180,12 @@ private var smithySwiftDependency: Package.Dependency {
 }
 
 private var crtDependency: Package.Dependency {
-    .package(url: "https://github.com/awslabs/aws-crt-swift", exact: crtVersion)
+    let useCRTFromMain = ProcessInfo.processInfo.environment["AWS_SWIFT_SDK_USE_PRERELEASE_CRT"] != nil
+    return if useCRTFromMain {
+        .package(url: "https://github.com/awslabs/aws-crt-swift", branch: "main")
+    } else {
+        .package(url: "https://github.com/awslabs/aws-crt-swift", from: crtVersion)
+    }
 }
 
 private var doccDependencyOrNil: Package.Dependency? {
@@ -252,6 +268,7 @@ private var runtimeTargets: [Target] {
                 .SmithyIdentity,
                 .SmithyIdentityAPI,
                 .SmithyHTTPAPI,
+                .SmithyHTTPAuthAPI,
                 .AWSSDKCommon,
             ] + internalClientDependencies,
             path: "Sources/Core/AWSSDKIdentity/Sources/AWSSDKIdentity"
@@ -282,7 +299,8 @@ private var internalServiceTargets: [Target] {
 }
 
 private var runtimeTestTargets: [Target] {
-    guard !excludeRuntimeUnitTests else { return [] }
+    if excludeRuntimeUnitTests { return [] }
+    if let batch, batch.number != 0 { return [] } // only run these tests with batch 0 if batching
     return [
         .testTarget(
             name: "AWSClientRuntimeTests",
@@ -322,8 +340,13 @@ private var runtimeTestTargets: [Target] {
             name: "AWSSDKIdentityTests",
             dependencies: [
                 .AWSSDKIdentity,
+                .ClientRuntime,
                 .Smithy,
+                .SmithyHTTPAPI,
+                .SmithyHTTPAuthAPI,
                 .SmithyIdentity,
+                .SmithyRetries,
+                .SmithyRetriesAPI,
             ],
             path: "Sources/Core/AWSSDKIdentity/Tests/AWSSDKIdentityTests",
             resources: [.process("Resources")]
@@ -336,7 +359,7 @@ private var serviceTargets: [Target] {
 }
 
 private func target(_ service: ServiceClientData) -> Target {
-    .target(name: service.name, dependencies: service.dependencies, path: service.sourcePath)
+    .target(name: service.name, dependencies: service.dependencies, path: service.sourcePath, plugins: [.SmithyCodeGeneratorPlugin])
 }
 
 private var serviceTestTargets: [Target] {
@@ -355,25 +378,34 @@ private func unitTestTarget(_ service: ServiceClientData) -> Target {
             .AWSClientRuntime,
             .SmithyTestUtil,
         ],
-        path: "codegen/sdk-codegen/build/smithyprojections/sdk-codegen/\(modelName)/swift-codegen/Tests/\(testName)"
+        path: "codegen/sdk-codegen/build/smithyprojections/sdk-codegen/\(modelName)/swift-codegen/\(service.name)/Tests/\(testName)"
     )
 }
 
 private var selectedServiceClientData: [ServiceClientData] {
-    // If the batch env vars aren't set with valid values,
-    // then include all services
-    let env = ProcessInfo.processInfo.environment
-    guard let batchNumberString = env["AWS_SWIFT_SDK_BATCH_NUMBER"],
-          let batchNumber = UInt(batchNumberString),
-          let batchTotalString = env["AWS_SWIFT_SDK_BATCH_TOTAL"],
-          let batchTotal = UInt(batchTotalString) else {
+    if let batch {
+        // If batching, select services to include, batching by their index
+        return serviceClientData.enumerated().filter { $0.offset % batch.total == batch.number }.map { $0.element }
+    } else {
+        // If not batching, select all services
         return serviceClientData
     }
+}
 
-    // Select services to include, batching services by their index
-    return serviceClientData.enumerated().filter {
-        UInt($0.offset) % batchTotal == batchNumber
-    }.map { $0.element }
+private var batch: Batch? {
+    let env = ProcessInfo.processInfo.environment
+    guard let numberString = env["AWS_SWIFT_SDK_BATCH_NUMBER"],
+          let totalString = env["AWS_SWIFT_SDK_BATCH_TOTAL"],
+          let number = Int(numberString),
+          let total = Int(totalString),
+          number >= 0 && number < total
+        else { return nil }
+    return Batch(number: number, total: total)
+}
+
+private struct Batch {
+    let number: Int
+    let total: Int
 }
 
 // As of Swift 6.2, @unchecked is not needed, but for Swift 6.0 it is

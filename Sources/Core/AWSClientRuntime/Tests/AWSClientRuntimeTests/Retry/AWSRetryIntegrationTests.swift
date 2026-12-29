@@ -34,8 +34,6 @@ final class RetryIntegrationTests: XCTestCase {
         // Setup the HTTP context, used by the retry middleware
         context = Context(attributes: Attributes())
         context.partitionID = partitionID
-        context.socketTimeout = 60.0
-        context.estimatedSkew = 30.0
 
         // Create the test output handler, which is the "next" middleware called by the retry middleware
         next = TestOutputHandler()
@@ -45,13 +43,20 @@ final class RetryIntegrationTests: XCTestCase {
         var backoffStrategy = ExponentialBackoffStrategy(options: backoffStrategyOptions)
         backoffStrategy.random = { 1.0 }
 
-        // Create a retry strategy with custom backoff strategy & custom max retries & custom capacity
-        let retryStrategyOptions = RetryStrategyOptions(backoffStrategy: backoffStrategy, maxRetriesBase: maxRetriesBase, availableCapacity: availableCapacity, maxCapacity: maxCapacity)
+        // Opt in so the new-mode expected values below match.
+        let retryStrategyOptions = RetryStrategyOptions(
+            backoffStrategy: backoffStrategy,
+            maxRetriesBase: maxRetriesBase,
+            availableCapacity: availableCapacity,
+            maxCapacity: maxCapacity,
+            useNewRetries2026: true
+        )
         subject = DefaultRetryStrategy(options: retryStrategyOptions)
         // Replace the retry strategy's sleeper with a mock, to allow tests to run without delay and for us to
         // check the delay time
         // Treat nil and 0.0 time the same (change 0.0 to nil)
-        subject.sleeper = { self.next.actualDelay = ($0 != 0.0) ? $0 : nil }
+        let delayRecorder = next.delayRecorder
+        subject.sleeper = { @Sendable in await delayRecorder.record(($0 != 0.0) ? $0 : nil) }
 
         builder = TestOrchestrator.httpBuilder()
             .attributes(context)
@@ -66,7 +71,7 @@ final class RetryIntegrationTests: XCTestCase {
             })
             .executeRequest(next)
         builder.interceptors.add(AmzSdkInvocationIdMiddleware())
-        builder.interceptors.add(AmzSdkRequestMiddleware(maxRetries: subject.options.maxRetriesBase))
+        builder.interceptors.add(AmzSdkRequestMiddleware(maxRetries: subject.options.maxRetriesBase, socketTimeout: 60.0))
 
         // Set the quota on the test output handler so it can verify state during tests
         next.quota = await quota
@@ -77,9 +82,9 @@ final class RetryIntegrationTests: XCTestCase {
     func test_case1() async throws {
         await setUp(availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0)
         next.testSteps = [
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 495, delay: 1.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 490, delay: 2.0),
-            TestStep(response: .success, expectedOutcome: .success, retryQuota: 495, delay: nil)
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.05),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 472, delay: 0.1),
+            TestStep(response: .success, expectedOutcome: .success, retryQuota: 486, delay: nil)
         ]
         try await runTest()
     }
@@ -87,17 +92,17 @@ final class RetryIntegrationTests: XCTestCase {
     func test_case2() async throws {
         await setUp(availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0)
         next.testSteps = [
-            TestStep(response: .httpError(502), expectedOutcome: .retryRequest, retryQuota: 495, delay: 1.0),
-            TestStep(response: .httpError(502), expectedOutcome: .retryRequest, retryQuota: 490, delay: 2.0),
-            TestStep(response: .httpError(502), expectedOutcome: .maxAttemptsExceeded, retryQuota: 490, delay: nil)
+            TestStep(response: .httpError(502), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.05),
+            TestStep(response: .httpError(502), expectedOutcome: .retryRequest, retryQuota: 472, delay: 0.1),
+            TestStep(response: .httpError(502), expectedOutcome: .maxAttemptsExceeded, retryQuota: 472, delay: nil)
         ]
         try await runTest()
     }
 
     func test_case3() async throws {
-        await setUp(availableCapacity: 5, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0)
+        await setUp(availableCapacity: 14, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0)
         next.testSteps = [
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 0, delay: 1.0),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 0, delay: 0.05),
             TestStep(response: .httpError(502), expectedOutcome: .retryQuotaExceeded, retryQuota: 0, delay: nil)
         ]
         try await runTest()
@@ -114,23 +119,23 @@ final class RetryIntegrationTests: XCTestCase {
     func test_case5() async throws {
         await setUp(availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 4, maxBackoff: 20.0)
         next.testSteps = [
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 495, delay: 1.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 490, delay: 2.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 485, delay: 4.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 480, delay: 8.0),
-            TestStep(response: .httpError(500), expectedOutcome: .maxAttemptsExceeded, retryQuota: 480, delay: nil)
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.05),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 472, delay: 0.1),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 458, delay: 0.2),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 444, delay: 0.4),
+            TestStep(response: .httpError(500), expectedOutcome: .maxAttemptsExceeded, retryQuota: 444, delay: nil)
         ]
         try await runTest()
     }
 
     func test_case6() async throws {
-        await setUp(availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 4, maxBackoff: 3.0)
+        await setUp(availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 4, maxBackoff: 0.2)
         next.testSteps = [
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 495, delay: 1.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 490, delay: 2.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 485, delay: 3.0),
-            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 480, delay: 3.0),
-            TestStep(response: .httpError(500), expectedOutcome: .maxAttemptsExceeded, retryQuota: 480, delay: nil)
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.05),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 472, delay: 0.1),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 458, delay: 0.2),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 444, delay: 0.2),
+            TestStep(response: .httpError(500), expectedOutcome: .maxAttemptsExceeded, retryQuota: 444, delay: nil)
         ]
         try await runTest()
     }
@@ -144,22 +149,195 @@ final class RetryIntegrationTests: XCTestCase {
         try await next.verifyResult()
     }
 
-    // Test getTTLutility method.
-    func test_getTTL() {
-        let nowDateString = "Mon, 15 Jul 2024 01:24:12 GMT"
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.timeZone = TimeZone(abbreviation: "GMT")
-        let nowDate: Date = dateFormatter.date(from: nowDateString)!
+    func test_throttlingError() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0
+        )
+        next.testSteps = [
+            TestStep(response: .throttlingError("Throttling"), expectedOutcome: .retryRequest, retryQuota: 495, delay: 1.0),
+            TestStep(response: .success, expectedOutcome: .success, retryQuota: 500, delay: nil)
+        ]
+        try await runTest()
+    }
 
-        // The two timeintervals below add up to 34  minutes 59 seconds, rounding to closest second.
-        let estimatedSkew = 2039.34
-        let socketTimeout = 60.0
+    func test_dynamoDB() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 3, maxBackoff: 20.0,
+            sdkID: "DynamoDB"
+        )
+        next.testSteps = [
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.025),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 472, delay: 0.05),
+            TestStep(response: .httpError(500), expectedOutcome: .retryRequest, retryQuota: 458, delay: 0.1),
+            TestStep(response: .httpError(500), expectedOutcome: .maxAttemptsExceeded, retryQuota: 458, delay: nil)
+        ]
+        try await runTest()
+    }
 
-        // Verify calculated TTL is nowDate + (34 minutes and 59 seconds).
-        let ttl = awsGetTTL(now: nowDate, estimatedSkew: estimatedSkew, socketTimeout: socketTimeout)
-        XCTAssertEqual(ttl, "20240715T015911Z")
+    // The configured backoff delay is applied via Task.sleep in the Orchestrator,
+    // not via the strategy's sleeper, so this test asserts only the strategy outcome.
+    func test_longPollingBackoff() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 0, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0,
+            serviceName: "SQS", operationName: "receiveMessage"
+        )
+        builder.longPollingBackoffProvider(LongPollingBackoffProvider.backoffDelay(context:errorInfo:attemptCount:))
+        next.testSteps = [
+            TestStep(response: .httpError(500), expectedOutcome: .retryQuotaExceeded, retryQuota: 0, delay: nil)
+        ]
+        try await runTest()
+    }
+
+    func test_retryAfterHeader_1500ms() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0
+        )
+        next.testSteps = [
+            TestStep(response: .httpErrorWithHeaders(500, ["x-amz-retry-after": "1500"]), expectedOutcome: .retryRequest, retryQuota: 486, delay: 1.5),
+            TestStep(response: .success, expectedOutcome: .success, retryQuota: 500, delay: nil)
+        ]
+        try await runTest()
+    }
+
+    func test_retryAfterHeader_zeroMinimum() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0
+        )
+        next.testSteps = [
+            TestStep(response: .httpErrorWithHeaders(500, ["x-amz-retry-after": "0"]), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.05),
+            TestStep(response: .success, expectedOutcome: .success, retryQuota: 500, delay: nil)
+        ]
+        try await runTest()
+    }
+
+    func test_retryAfterHeader_10000msMaximum() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0
+        )
+        next.testSteps = [
+            TestStep(response: .httpErrorWithHeaders(500, ["x-amz-retry-after": "10000"]), expectedOutcome: .retryRequest, retryQuota: 486, delay: 5.05),
+            TestStep(response: .success, expectedOutcome: .success, retryQuota: 500, delay: nil)
+        ]
+        try await runTest()
+    }
+
+    func test_retryAfterHeader_invalidFallback() async throws {
+        await setUpWithAWSErrorInfoProvider(
+            availableCapacity: 500, maxCapacity: 500, maxRetriesBase: 2, maxBackoff: 20.0
+        )
+        next.testSteps = [
+            TestStep(response: .httpErrorWithHeaders(500, ["x-amz-retry-after": "invalid"]), expectedOutcome: .retryRequest, retryQuota: 486, delay: 0.05),
+            TestStep(response: .success, expectedOutcome: .success, retryQuota: 500, delay: nil)
+        ]
+        try await runTest()
+    }
+
+    private func setUpWithAWSErrorInfoProvider(
+        availableCapacity: Int, maxCapacity: Int, maxRetriesBase: Int, maxBackoff: TimeInterval,
+        sdkID: String? = nil, serviceName: String? = nil, operationName: String? = nil
+    ) async {
+        context = Context(attributes: Attributes())
+        context.partitionID = partitionID
+        if let serviceName { context.set(key: SmithyHTTPAPIKeys.serviceName, value: serviceName) }
+        if let operationName { context.set(key: SmithyHTTPAPIKeys.operation, value: operationName) }
+
+        next = TestOutputHandler()
+
+        let backoffStrategyOptions = ExponentialBackoffStrategyOptions(jitterType: .default, backoffScaleValue: 0.025, maxBackoff: maxBackoff)
+        var backoffStrategy = ExponentialBackoffStrategy(options: backoffStrategyOptions)
+        backoffStrategy.random = { 1.0 }
+
+        let retryStrategyOptions = RetryStrategyOptions(
+            backoffStrategy: backoffStrategy,
+            maxRetriesBase: maxRetriesBase,
+            availableCapacity: availableCapacity,
+            maxCapacity: maxCapacity,
+            useNewRetries2026: true
+        )
+        subject = DefaultRetryStrategy(options: retryStrategyOptions)
+        let delayRecorder = next.delayRecorder
+        subject.sleeper = { @Sendable in await delayRecorder.record(($0 != 0.0) ? $0 : nil) }
+
+        let errorInfoProvider: (Error) -> RetryErrorInfo? = if let sdkID {
+            AWSRetryErrorInfoProvider.errorInfoProvider(sdkID: sdkID)
+        } else {
+            AWSRetryErrorInfoProvider.errorInfo(for:)
+        }
+
+        builder = TestOrchestrator.httpBuilder()
+            .attributes(context)
+            .retryErrorInfoProvider(errorInfoProvider)
+            .retryStrategy(subject)
+            .deserialize({ response, _ in
+                if response.statusCode == .ok {
+                    return TestOutputResponse()
+                } else {
+                    throw TestHTTPError(statusCode: response.statusCode)
+                }
+            })
+            .executeRequest(next)
+        builder.interceptors.add(AmzSdkInvocationIdMiddleware())
+        builder.interceptors.add(AmzSdkRequestMiddleware(maxRetries: subject.options.maxRetriesBase, socketTimeout: 60.0))
+
+        next.quota = await quota
+    }
+
+    // MARK: - Resolved default options
+
+    // A client with no retry configuration honors `x-amz-retry-after`.
+    func test_defaultOptions_honorRetryAfterHeader() async throws {
+        let delay = try await retryDelayWithResolvedOptions(retryMode: nil, retryAfterMillis: "3000")
+        XCTAssertGreaterThanOrEqual(delay, 3.0)
+        XCTAssertLessThanOrEqual(delay, 3.05)
+    }
+
+    // For the Swift SDK, `legacy` is the same behavior as `standard`, so it also honors `x-amz-retry-after`.
+    func test_legacyOptions_honorRetryAfterHeader() async throws {
+        let delay = try await retryDelayWithResolvedOptions(retryMode: .legacy, retryAfterMillis: "3000")
+        XCTAssertGreaterThanOrEqual(delay, 3.0)
+        XCTAssertLessThanOrEqual(delay, 3.05)
+    }
+
+    /// Resolves retry options as an S3 client would, with the retry environment cleared, and returns the delay
+    /// before the retry of a 500 response that carries the passed `x-amz-retry-after` header.
+    private func retryDelayWithResolvedOptions(
+        retryMode: AWSRetryMode?, retryAfterMillis: String
+    ) async throws -> TimeInterval {
+        let isolatedEnvVars = [
+            "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_PROFILE", "AWS_RETRY_MODE", "AWS_MAX_ATTEMPTS",
+        ]
+        let savedEnv = ProcessInfo.processInfo.environment
+        defer {
+            for name in isolatedEnvVars {
+                if let value = savedEnv[name] { setenv(name, value, 1) } else { unsetenv(name) }
+            }
+        }
+        isolatedEnvVars.forEach { unsetenv($0) }
+        setenv("AWS_CONFIG_FILE", "/tmp/aws-retry-integration-tests-nonexistent-config", 1)
+        setenv("AWS_SHARED_CREDENTIALS_FILE", "/tmp/aws-retry-integration-tests-nonexistent-credentials", 1)
+
+        let options = try AWSClientConfigDefaultsProvider.retryStrategyOptions(retryMode, nil, sdkID: "S3")
+        var strategy = DefaultRetryStrategy(options: options)
+        let delays = DelayLog()
+        strategy.sleeper = { @Sendable in await delays.append($0) }
+
+        let context = Context(attributes: Attributes())
+        context.partitionID = partitionID
+        let executeRequest = RetryAfterExecuteRequest(retryAfterMillis: retryAfterMillis)
+        let builder: OrchestratorBuilder<TestInput, TestOutputResponse, HTTPRequest, HTTPResponse> = TestOrchestrator.httpBuilder()
+            .attributes(context)
+            .retryErrorInfoProvider(
+                AWSRetryErrorInfoProvider.errorInfoProvider(sdkID: "S3")
+            )
+            .retryStrategy(strategy)
+            .deserialize({ _, _ in TestOutputResponse() })
+            .executeRequest(executeRequest)
+        _ = try await builder.build().execute(input: TestInput())
+
+        XCTAssertEqual(executeRequest.attempts, 2)
+        let recorded = await delays.delays
+        XCTAssertEqual(recorded.count, 1)
+        return try XCTUnwrap(recorded.first)
     }
 }
 
@@ -168,6 +346,8 @@ private struct TestStep {
     enum Response: Equatable {
         case success
         case httpError(Int)
+        case throttlingError(String)
+        case httpErrorWithHeaders(Int, [String: String])
     }
 
     enum Outcome: Equatable {
@@ -206,6 +386,54 @@ private enum TestOutputError {
     }
 }
 
+/// Records the delay passed to the retry strategy's sleeper.
+///
+/// The sleeper closure is `@Sendable`, so the delay cannot be stored directly on the
+/// (non-`Sendable`) test class or handler.  An actor gives the closure something safe to capture.
+private actor DelayRecorder {
+    private var delay: TimeInterval?
+
+    func record(_ delay: TimeInterval?) {
+        self.delay = delay
+    }
+
+    /// Returns the recorded delay, then clears it so the next attempt starts fresh.
+    func consume() -> TimeInterval? {
+        defer { delay = nil }
+        return delay
+    }
+}
+
+/// Records every delay passed to the retry strategy's sleeper.
+private actor DelayLog {
+    private(set) var delays = [TimeInterval]()
+
+    func append(_ delay: TimeInterval) {
+        delays.append(delay)
+    }
+}
+
+/// Fails the first attempt with a 500 that carries `x-amz-retry-after`, then succeeds.
+private class RetryAfterExecuteRequest: ExecuteRequest {
+    typealias RequestType = HTTPRequest
+    typealias ResponseType = HTTPResponse
+
+    let retryAfterMillis: String
+    var attempts = 0
+
+    init(retryAfterMillis: String) {
+        self.retryAfterMillis = retryAfterMillis
+    }
+
+    func execute(request: HTTPRequest, attributes: Context) async throws -> HTTPResponse {
+        attempts += 1
+        if attempts == 1 {
+            throw TestHTTPError(statusCode: .internalServerError, headers: ["x-amz-retry-after": retryAfterMillis])
+        }
+        return HTTPResponse(statusCode: .ok)
+    }
+}
+
 private class TestOutputHandler: ExecuteRequest {
     typealias RequestType = HTTPRequest
     typealias ResponseType = HTTPResponse
@@ -214,7 +442,7 @@ private class TestOutputHandler: ExecuteRequest {
     fileprivate var testSteps = [TestStep]()
     private var latestTestStep: TestStep?
     var quota: RetryQuota!
-    var actualDelay: TimeInterval?
+    let delayRecorder = DelayRecorder()
     var finalError: Error?
     var invocationID = ""
     var prevAttemptNum = 0
@@ -239,6 +467,11 @@ private class TestOutputHandler: ExecuteRequest {
         case .httpError(let statusCode):
             let httpStatusCode = HTTPStatusCode(rawValue: statusCode)!
             return HTTPResponse(statusCode: httpStatusCode)
+        case .throttlingError(let code):
+            throw TestThrottlingError(code: code)
+        case .httpErrorWithHeaders(let statusCode, let headers):
+            let httpStatusCode = HTTPStatusCode(rawValue: statusCode)!
+            throw TestHTTPError(statusCode: httpStatusCode, headers: headers)
         }
     }
 
@@ -255,8 +488,8 @@ private class TestOutputHandler: ExecuteRequest {
         XCTAssertEqual(testStep.retryQuota, availableCapacity)
 
         // Test delay
+        let actualDelay = await delayRecorder.consume()
         XCTAssertEqual(testStep.delay, actualDelay, file: testStep.file, line: testStep.line)
-        actualDelay = nil
 
         // When called after all test steps have been performed, this
         // logic will verify that the last test step had the expected result.
@@ -265,7 +498,8 @@ private class TestOutputHandler: ExecuteRequest {
         case .success:
             if let error = finalError { XCTFail("Unexpected error: \(error)", file: testStep.file, line: testStep.line) }
         case .retryQuotaExceeded, .maxAttemptsExceeded:
-            if !(finalError is TestHTTPError) { XCTFail("Test did not end on service error", file: testStep.file, line: testStep.line) }
+            let isExpectedError = (finalError is TestHTTPError) || (finalError is TestThrottlingError)
+            if !isExpectedError { XCTFail("Test did not end on service error", file: testStep.file, line: testStep.line) }
         case .retryRequest:
             XCTFail("Test should not end on retry", file: testStep.file, line: testStep.line)
         }
@@ -298,9 +532,10 @@ private class TestOutputHandler: ExecuteRequest {
                     .components(separatedBy: "=")[1]
             )
         )
-        // For attempts 2+, TTL must be present.
-        if (attemptNum > 1) {
-            ttl = try XCTUnwrap(requestPairs.first { $0.hasPrefix("ttl") }).components(separatedBy: "=")[1]
+        // TTL is present only once a skew has been measured from a response's Date header,
+        // which these test responses don't have.  Ttl behavior is tested in AmzSdkRequestMiddlewareTests.
+        if let ttlPair = requestPairs.first(where: { $0.hasPrefix("ttl=") }) {
+            ttl = ttlPair.components(separatedBy: "=")[1]
             // Check that TTL date is in strftime format.
             let dateFormatter = DateFormatter()
             dateFormatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
@@ -317,8 +552,21 @@ private class TestOutputHandler: ExecuteRequest {
 private struct TestHTTPError: HTTPError, Error {
     var httpResponse: HTTPResponse
 
-    init(statusCode: HTTPStatusCode) {
-        self.httpResponse = HTTPResponse(statusCode: statusCode)
+    init(statusCode: HTTPStatusCode, headers: [String: String] = [:]) {
+        let httpHeaders = Headers(Dictionary(uniqueKeysWithValues: headers.map { ($0.key, [$0.value]) }))
+        self.httpResponse = HTTPResponse(headers: httpHeaders, statusCode: statusCode)
+    }
+}
+
+private struct TestThrottlingError: ServiceError, HTTPError, Error {
+    var typeName: String?
+    var message: String?
+    var httpResponse: HTTPResponse
+
+    init(code: String, statusCode: Int = 400) {
+        self.typeName = code
+        self.message = code
+        self.httpResponse = HTTPResponse(statusCode: HTTPStatusCode(rawValue: statusCode)!)
     }
 }
 

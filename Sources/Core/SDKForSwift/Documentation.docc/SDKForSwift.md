@@ -17,11 +17,17 @@ This SDK is open-source.  Code is available on Github [here](https://github.com/
 
 [Smithy](/sdk-for-swift/latest/api/smithy/documentation/smithy)
 
+[SmithyAWSJSON](/sdk-for-swift/latest/api/smithyawsjson/documentation/smithyawsjson)
+
+[SmithyAWSQuery](/sdk-for-swift/latest/api/smithyawsquery/documentation/smithyawsquery)
+
 [SmithyCBOR](/sdk-for-swift/latest/api/smithycbor/documentation/smithycbor)
 
 [SmithyChecksums](/sdk-for-swift/latest/api/smithychecksums/documentation/smithychecksums)
 
 [SmithyChecksumsAPI](/sdk-for-swift/latest/api/smithychecksumsapi/documentation/smithychecksumsapi)
+
+[SmithyEC2Query](/sdk-for-swift/latest/api/smithyec2query/documentation/smithyec2query)
 
 [SmithyEventStreams](/sdk-for-swift/latest/api/smithyeventstreams/documentation/smithyeventstreams)
 
@@ -47,7 +53,13 @@ This SDK is open-source.  Code is available on Github [here](https://github.com/
 
 [SmithyJSON](/sdk-for-swift/latest/api/smithyjson/documentation/smithyjson)
 
+[SmithyRPCv2CBOR](/sdk-for-swift/latest/api/smithyrpcv2cbor/documentation/smithyrpcv2cbor)
+
 [SmithyReadWrite](/sdk-for-swift/latest/api/smithyreadwrite/documentation/smithyreadwrite)
+
+[SmithyRestJSON1](/sdk-for-swift/latest/api/smithyrestjson1/documentation/smithyrestjson1)
+
+[SmithyRestXML](/sdk-for-swift/latest/api/smithyrestxml/documentation/smithyrestxml)
 
 [SmithyRetries](/sdk-for-swift/latest/api/smithyretries/documentation/smithyretries)
 

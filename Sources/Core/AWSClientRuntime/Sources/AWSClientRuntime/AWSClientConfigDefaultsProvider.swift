@@ -97,7 +97,7 @@ public class AWSClientConfigDefaultsProvider: ClientConfigDefaultsProvider {
         if let retryMode = retryMode {
             resolvedRetryMode = retryMode
         } else {
-            resolvedRetryMode = AWSRetryConfig.retryMode(
+            resolvedRetryMode = try AWSRetryConfig.retryMode(
                 configValue: nil,
                 profileName: nil,
                 fileBasedConfig: fileBasedConfig
@@ -106,41 +106,56 @@ public class AWSClientConfigDefaultsProvider: ClientConfigDefaultsProvider {
         return resolvedRetryMode!
     }
 
-    private static func maxAttempts(_ maxAttempts: Int? = nil) throws -> Int {
+    /// The max attempts set in code, the environment, or the config file, or `nil` if none is set.
+    private static func configuredMaxAttempts(_ maxAttempts: Int? = nil) throws -> Int? {
+        if let maxAttempts { return maxAttempts }
         let fileBasedConfig = try CRTFileBasedConfiguration.make()
-        let resolvedMaxAttempts: Int?
-        if let maxAttempts {
-            resolvedMaxAttempts = maxAttempts
-        } else {
-            resolvedMaxAttempts = AWSRetryConfig.maxAttempts(
-                configValue: nil,
-                profileName: nil,
-                fileBasedConfig: fileBasedConfig
-            )
-        }
-        return resolvedMaxAttempts!
+        return AWSRetryConfig.configuredMaxAttempts(
+            configValue: nil,
+            profileName: nil,
+            fileBasedConfig: fileBasedConfig
+        )
     }
 
     public static func retryStrategyOptions(
         _ retryMode: AWSRetryMode? = nil,
         _ maxAttempts: Int? = nil
     ) throws -> RetryStrategyOptions {
-        let resolvedMaxAttempts = try self.maxAttempts(maxAttempts)
+        try retryStrategyOptions(retryMode, maxAttempts, sdkID: nil)
+    }
+
+    /// Resolves the retry strategy options for a client.
+    ///
+    /// All retry modes use Retry Behavior 2.1; for the Swift SDK, `legacy` is the same behavior as `standard`.
+    /// DynamoDB and DynamoDB Streams default to 4 max attempts when no max attempts is configured.
+    public static func retryStrategyOptions(
+        _ retryMode: AWSRetryMode? = nil,
+        _ maxAttempts: Int? = nil,
+        sdkID: String?
+    ) throws -> RetryStrategyOptions {
+        let resolvedRetryMode = try self.retryMode(retryMode)
 
         let resolvedRateLimitingMode: RetryStrategyOptions.RateLimitingMode
-
-        switch try self.retryMode(retryMode) {
+        switch resolvedRetryMode {
         case .legacy, .standard:
             resolvedRateLimitingMode = .standard
         case .adaptive:
             resolvedRateLimitingMode = .adaptive
         }
 
+        let defaultMaxAttempts = sdkID.map { Self.isDynamoDB(sdkID: $0) } == true ? 4 : 3
+        let resolvedMaxAttempts = try configuredMaxAttempts(maxAttempts) ?? defaultMaxAttempts
+
         return RetryStrategyOptions(
             backoffStrategy: ExponentialBackoffStrategy(),
             maxRetriesBase: resolvedMaxAttempts - 1,
-            rateLimitingMode: resolvedRateLimitingMode
+            rateLimitingMode: resolvedRateLimitingMode,
+            useNewRetries2026: true
         )
+    }
+
+    static func isDynamoDB(sdkID: String) -> Bool {
+        sdkID == "DynamoDB" || sdkID == "DynamoDB Streams"
     }
 
     public static func configuredEndpoint(
@@ -178,6 +193,32 @@ public class AWSClientConfigDefaultsProvider: ClientConfigDefaultsProvider {
             configValue: disableS3ExpressSessionAuth,
             envVarName: "AWS_S3_DISABLE_EXPRESS_SESSION_AUTH",
             configFieldName: "s3_disable_express_session_auth",
+            fileBasedConfig: fileBasedConfig,
+            profileName: nil, converter: { value in
+                switch value {
+                case "true": return true
+                case "false": return false
+                default: return nil
+                }
+            }).value ?? false
+    }
+
+    /// Resolves whether clock skew correction is disabled.
+    ///
+    /// The value is taken from the first of these that is set:
+    ///   1. `disableClockSkewCorrection`, as passed to the client's configuration.
+    ///   2. The `AWS_DISABLE_CLOCK_SKEW_CORRECTION` environment variable.
+    ///   3. The `disable_clock_skew_correction` property of the selected shared config profile.
+    ///
+    /// Clock skew correction is enabled if none are set.
+    public static func disableClockSkewCorrection(
+        _ disableClockSkewCorrection: Bool? = nil
+    ) throws -> Bool {
+        let fileBasedConfig = try CRTFileBasedConfiguration.make()
+        return FieldResolver(
+            configValue: disableClockSkewCorrection,
+            envVarName: "AWS_DISABLE_CLOCK_SKEW_CORRECTION",
+            configFieldName: "disable_clock_skew_correction",
             fileBasedConfig: fileBasedConfig,
             profileName: nil, converter: { value in
                 switch value {

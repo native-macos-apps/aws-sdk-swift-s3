@@ -11,7 +11,8 @@
 import Foundation
 import class AWSClientRuntime.AWSClientConfigDefaultsProvider
 import class AWSClientRuntime.AmzSdkRequestMiddleware
-import class ClientRuntime.OrchestratorBuilder
+import class ClientRuntime.ClientSkew
+@_spi(SchemaBasedSerde) import class ClientRuntime.OrchestratorBuilder
 import class ClientRuntime.OrchestratorTelemetry
 import class Smithy.Context
 import class Smithy.ContextBuilder
@@ -21,8 +22,7 @@ import class SmithyHTTPAPI.HTTPRequestBuilder
 import class SmithyHTTPAPI.HTTPResponse
 @_spi(SmithyReadWrite) import class SmithyXML.Reader
 @_spi(SmithyReadWrite) import class SmithyXML.Writer
-import enum AWSClientRuntime.AWSClockSkewProvider
-import enum AWSClientRuntime.AWSRetryErrorInfoProvider
+import enum AWSClientRuntime.AWSClockSkewErrorClassifier
 import enum ClientRuntime.ErrorFault
 import enum ClientRuntime.OrchestratorMetricsAttributesKeys
 import enum Smithy.ByteStream
@@ -47,6 +47,7 @@ import struct AWSClientRuntime.FlexibleChecksumsRequestMiddleware
 import struct AWSClientRuntime.FlexibleChecksumsResponseMiddleware
 @_spi(UnknownAWSHTTPServiceError) import struct AWSClientRuntime.UnknownAWSHTTPServiceError
 import struct AWSClientRuntime.UserAgentMiddleware
+import struct AWSSDKIdentity.CredentialInvalidationInterceptor
 import struct ClientRuntime.AuthSchemeMiddleware
 import struct ClientRuntime.BlobStreamBodyMiddleware
 import struct ClientRuntime.ContentLengthMiddleware
@@ -68,7 +69,6 @@ import struct SmithyHTTPAPI.Header
 import struct SmithyHTTPAPI.Headers
 @_spi(SmithyReadWrite) import struct SmithyReadWrite.ReadingClosureBox
 @_spi(SmithyReadWrite) import struct SmithyReadWrite.WritingClosureBox
-import struct SmithyRetries.DefaultRetryStrategy
 @_spi(SmithyTimestamps) import struct SmithyTimestamps.TimestampFormatter
 import typealias SmithyEventStreamsAPI.UnmarshalClosure
 
@@ -188,6 +188,11 @@ public struct PutBucketCorsOutput: Swift.Sendable {
     public init() { }
 }
 
+public struct PutBucketDefaultStorageClassOutput: Swift.Sendable {
+
+    public init() { }
+}
+
 public struct PutBucketEncryptionOutput: Swift.Sendable {
 
     public init() { }
@@ -254,6 +259,11 @@ public struct PutBucketWebsiteOutput: Swift.Sendable {
 }
 
 public struct PutPublicAccessBlockOutput: Swift.Sendable {
+
+    public init() { }
+}
+
+public struct UpdateBucketMetadataAnnotationTableConfigurationOutput: Swift.Sendable {
 
     public init() { }
 }
@@ -332,16 +342,16 @@ extension S3ClientTypes {
     }
 }
 
-/// The specified multipart upload does not exist.
+/// The specified multipart upload does not exist. The upload ID might be invalid, or the multipart upload might have been aborted or completed.
 public struct NoSuchUpload: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
     public static var typeName: Swift.String { "NoSuchUpload" }
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -437,11 +447,15 @@ extension S3ClientTypes {
 public struct AbortMultipartUploadOutput: Swift.Sendable {
     /// If present, indicates that the requester was successfully charged for the request. For more information, see [Using Requester Pays buckets for storage transfers and usage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html) in the Amazon Simple Storage Service user guide. This functionality is not supported for directory buckets.
     public var requestCharged: S3ClientTypes.RequestCharged?
+    /// Version ID of the object. Returns the Version ID of the object for the aborted multipart upload, if bucket versioning is enabled. This functionality is not supported for directory buckets.
+    public var versionId: Swift.String?
 
     public init(
-        requestCharged: S3ClientTypes.RequestCharged? = nil
+        requestCharged: S3ClientTypes.RequestCharged? = nil,
+        versionId: Swift.String? = nil
     ) {
         self.requestCharged = requestCharged
+        self.versionId = versionId
     }
 }
 
@@ -696,10 +710,10 @@ public struct AccessDenied: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3Se
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -922,6 +936,7 @@ extension S3ClientTypes {
 
     public enum ServerSideEncryption: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
         case aes256
+        case awsBackup
         case awsFsx
         case awsKms
         case awsKmsDsse
@@ -930,6 +945,7 @@ extension S3ClientTypes {
         public static var allCases: [ServerSideEncryption] {
             return [
                 .aes256,
+                .awsBackup,
                 .awsFsx,
                 .awsKms,
                 .awsKmsDsse
@@ -944,6 +960,7 @@ extension S3ClientTypes {
         public var rawValue: Swift.String {
             switch self {
             case .aes256: return "AES256"
+            case .awsBackup: return "aws:backup"
             case .awsFsx: return "aws:fsx"
             case .awsKms: return "aws:kms"
             case .awsKmsDsse: return "aws:kms:dsse"
@@ -1055,10 +1072,10 @@ public struct ObjectNotInActiveTierError: ClientRuntime.ModeledError, AWSClientR
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -1101,6 +1118,35 @@ extension S3ClientTypes {
             case .private: return "private"
             case .publicRead: return "public-read"
             case .publicReadWrite: return "public-read-write"
+            case let .sdkUnknown(s): return s
+            }
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    public enum AnnotationDirective: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case copy
+        case exclude
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [AnnotationDirective] {
+            return [
+                .copy,
+                .exclude
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .copy: return "COPY"
+            case .exclude: return "EXCLUDE"
             case let .sdkUnknown(s): return s
             }
         }
@@ -1191,6 +1237,35 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
+    public enum ObjectLockEventHold: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case off
+        case on
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [ObjectLockEventHold] {
+            return [
+                .off,
+                .on
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .off: return "OFF"
+            case .on: return "ON"
+            case let .sdkUnknown(s): return s
+            }
+        }
+    }
+}
+
+extension S3ClientTypes {
+
     public enum ObjectLockLegalHoldStatus: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
         case off
         case on
@@ -1250,6 +1325,8 @@ extension S3ClientTypes {
 extension S3ClientTypes {
 
     public enum StorageClass: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case awsBackupLowCostWarm
+        case awsBackupWarm
         case deepArchive
         case expressOnezone
         case fsxOntap
@@ -1267,6 +1344,8 @@ extension S3ClientTypes {
 
         public static var allCases: [StorageClass] {
             return [
+                .awsBackupLowCostWarm,
+                .awsBackupWarm,
                 .deepArchive,
                 .expressOnezone,
                 .fsxOntap,
@@ -1290,6 +1369,8 @@ extension S3ClientTypes {
 
         public var rawValue: Swift.String {
             switch self {
+            case .awsBackupLowCostWarm: return "AWS_BACKUP_LOW_COST_WARM"
+            case .awsBackupWarm: return "AWS_BACKUP_WARM"
             case .deepArchive: return "DEEP_ARCHIVE"
             case .expressOnezone: return "EXPRESS_ONEZONE"
             case .fsxOntap: return "FSX_ONTAP"
@@ -1347,6 +1428,8 @@ public struct CopyObjectInput: Swift.Sendable {
     ///
     /// * This functionality is not supported for Amazon S3 on Outposts.
     public var acl: S3ClientTypes.ObjectCannedACL?
+    /// Specifies whether you want to copy annotations from the source object or exclude them. If this header isn't specified, COPY is the default behavior. Valid Values: COPY | EXCLUDE You can specify this directive as either an HTTP header (x-amz-object-annotation-directive) or as a query string parameter. Use the query string form when generating presigned URLs that need to control annotation copy behavior. When set to COPY, you must have s3:GetObjectAnnotation permission on the source object and s3:PutObjectAnnotation permission on the destination. Each annotation copied is billed as a separate PUT request. If annotations on the source are modified during the copy, Amazon S3 returns a retryable error. For directory buckets, annotations are not supported. Use EXCLUDE to copy objects to directory buckets without errors. If you specify COPY for a directory bucket, the request returns HTTP 501 (Not Implemented). When you copy objects using multipart upload (for example, when the Amazon Web Services CLI or Amazon Web Services SDKs use Transfer Manager for objects larger than approximately 8 MB), annotations are not copied by default. To include annotations, specify --copy-props default in the Amazon Web Services CLI or the equivalent SDK configuration. With this opt-in, the SDK reads source annotations, completes the multipart upload, and then writes each annotation to the destination. Between the upload completion and the last annotation write, the destination object exists without all its annotations.
+    public var annotationDirective: S3ClientTypes.AnnotationDirective?
     /// The name of the destination bucket. Directory buckets - When you use this operation with a directory bucket, you must use virtual-hosted-style requests in the format  Bucket-name.s3express-zone-id.region-code.amazonaws.com. Path-style requests are not supported. Directory bucket names must be unique in the chosen Zone (Availability Zone or Local Zone). Bucket names must follow the format  bucket-base-name--zone-id--x-s3 (for example,  amzn-s3-demo-bucket--usw2-az1--x-s3). For information about bucket naming restrictions, see [Directory bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-bucket-naming-rules.html) in the Amazon S3 User Guide. Copying objects across different Amazon Web Services Regions isn't supported when the source or destination bucket is in Amazon Web Services Local Zones. The source and destination buckets must have the same parent Amazon Web Services Region. Otherwise, you get an HTTP 400 Bad Request error with the error code InvalidRequest. Access points - When you use this action with an access point for general purpose buckets, you must provide the alias of the access point in place of the bucket name or specify the access point ARN. When you use this action with an access point for directory buckets, you must provide the access point name in place of the bucket name. When using the access point ARN, you must direct requests to the access point hostname. The access point hostname takes the form AccessPointName-AccountId.s3-accesspoint.Region.amazonaws.com. When using this action with an access point through the Amazon Web Services SDKs, you provide the access point ARN in place of the bucket name. For more information about access point ARNs, see [Using access points](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-access-points.html) in the Amazon S3 User Guide. Object Lambda access points are not supported by directory buckets. S3 on Outposts - When you use this action with S3 on Outposts, you must use the Outpost bucket access point ARN or the access point alias for the destination bucket. You can only copy objects within the same Outpost bucket. It's not supported to copy objects across different Amazon Web Services Outposts, between buckets on the same Outposts, or between Outposts buckets and any other bucket types. For more information about S3 on Outposts, see [What is S3 on Outposts?](https://docs.aws.amazon.com/AmazonS3/latest/userguide/S3onOutposts.html) in the S3 on Outposts guide. When you use this action with S3 on Outposts through the REST API, you must direct requests to the S3 on Outposts hostname, in the format  AccessPointName-AccountId.outpostID.s3-outposts.Region.amazonaws.com. The hostname isn't required when you use the Amazon Web Services CLI or SDKs.
     /// This member is required.
     public var bucket: Swift.String?
@@ -1452,6 +1535,12 @@ public struct CopyObjectInput: Swift.Sendable {
     public var metadata: [Swift.String: Swift.String]?
     /// Specifies whether the metadata is copied from the source object or replaced with metadata that's provided in the request. When copying an object, you can preserve all metadata (the default) or specify new metadata. If this header isn’t specified, COPY is the default behavior. General purpose bucket - For general purpose buckets, when you grant permissions, you can use the s3:x-amz-metadata-directive condition key to enforce certain metadata behavior when objects are uploaded. For more information, see [Amazon S3 condition key examples](https://docs.aws.amazon.com/AmazonS3/latest/dev/amazon-s3-policy-keys.html) in the Amazon S3 User Guide. x-amz-website-redirect-location is unique to each object and is not copied when using the x-amz-metadata-directive header. To copy the value, you must specify x-amz-website-redirect-location in the request header.
     public var metadataDirective: S3ClientTypes.MetadataDirective?
+    /// The event hold status to apply to the object copy. Set to ON to enable or OFF to disable. This functionality is not supported for directory buckets.
+    public var objectLockEventHold: S3ClientTypes.ObjectLockEventHold?
+    /// The event hold duration in days to apply to the object copy. You cannot specify a duration in both days and years. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationDays: Swift.Int?
+    /// The event hold duration in years to apply to the object copy. You cannot specify a duration in both days and years. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationYears: Swift.Int?
     /// Specifies whether you want to apply a legal hold to the object copy. This functionality is not supported for directory buckets.
     public var objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus?
     /// The Object Lock mode that you want to apply to the object copy. This functionality is not supported for directory buckets.
@@ -1485,7 +1574,7 @@ public struct CopyObjectInput: Swift.Sendable {
     public var ssekmsEncryptionContext: Swift.String?
     /// Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. All GET and PUT requests for an object protected by KMS will fail if they're not made via SSL or using SigV4. For information about configuring any of the officially supported Amazon Web Services SDKs and Amazon Web Services CLI, see [Specifying the Signature Version in Request Authentication](https://docs.aws.amazon.com/AmazonS3/latest/dev/UsingAWSSDK.html#specify-signature-version) in the Amazon S3 User Guide. Directory buckets - To encrypt data using SSE-KMS, it's recommended to specify the x-amz-server-side-encryption header to aws:kms. Then, the x-amz-server-side-encryption-aws-kms-key-id header implicitly uses the bucket's default KMS customer managed key ID. If you want to explicitly set the  x-amz-server-side-encryption-aws-kms-key-id header, it must match the bucket's default customer managed key (using key ID or ARN, not alias). Your SSE-KMS configuration can only support 1 [customer managed key](https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#customer-cmk) per directory bucket's lifetime. The [Amazon Web Services managed key](https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#aws-managed-cmk) (aws/s3) isn't supported. Incorrect key specification results in an HTTP 400 Bad Request error.
     public var ssekmsKeyId: Swift.String?
-    /// If the x-amz-storage-class header is not used, the copied object will be stored in the STANDARD Storage Class by default. The STANDARD storage class provides high durability and high availability. Depending on performance needs, you can specify a different Storage Class.
+    /// If you don't specify a storage class, the copied object is stored in the destination bucket's default storage class, which is STANDARD unless you set a different default. The copy uses the destination bucket's default storage class and does not inherit the storage class of the source object. For more information, see [Setting the default storage class for a bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html) in the Amazon S3 User Guide. A storage class that you specify on the request takes precedence over the bucket default. The STANDARD storage class provides high durability and high availability. Depending on performance needs, you can specify a different Storage Class.
     ///
     /// * Directory buckets - Directory buckets only support EXPRESS_ONEZONE (the S3 Express One Zone storage class) in Availability Zones and ONEZONE_IA (the S3 One Zone-Infrequent Access storage class) in Dedicated Local Zones. Unsupported storage class values won't write a destination object and will respond with the HTTP status code 400 Bad Request.
     ///
@@ -1544,6 +1633,7 @@ public struct CopyObjectInput: Swift.Sendable {
 
     public init(
         acl: S3ClientTypes.ObjectCannedACL? = nil,
+        annotationDirective: S3ClientTypes.AnnotationDirective? = nil,
         bucket: Swift.String? = nil,
         bucketKeyEnabled: Swift.Bool? = nil,
         cacheControl: Swift.String? = nil,
@@ -1572,6 +1662,9 @@ public struct CopyObjectInput: Swift.Sendable {
         key: Swift.String? = nil,
         metadata: [Swift.String: Swift.String]? = nil,
         metadataDirective: S3ClientTypes.MetadataDirective? = nil,
+        objectLockEventHold: S3ClientTypes.ObjectLockEventHold? = nil,
+        objectLockEventHoldDurationDays: Swift.Int? = nil,
+        objectLockEventHoldDurationYears: Swift.Int? = nil,
         objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus? = nil,
         objectLockMode: S3ClientTypes.ObjectLockMode? = nil,
         objectLockRetainUntilDate: Foundation.Date? = nil,
@@ -1588,6 +1681,7 @@ public struct CopyObjectInput: Swift.Sendable {
         websiteRedirectLocation: Swift.String? = nil
     ) {
         self.acl = acl
+        self.annotationDirective = annotationDirective
         self.bucket = bucket
         self.bucketKeyEnabled = bucketKeyEnabled
         self.cacheControl = cacheControl
@@ -1616,6 +1710,9 @@ public struct CopyObjectInput: Swift.Sendable {
         self.key = key
         self.metadata = metadata
         self.metadataDirective = metadataDirective
+        self.objectLockEventHold = objectLockEventHold
+        self.objectLockEventHoldDurationDays = objectLockEventHoldDurationDays
+        self.objectLockEventHoldDurationYears = objectLockEventHoldDurationYears
         self.objectLockLegalHoldStatus = objectLockLegalHoldStatus
         self.objectLockMode = objectLockMode
         self.objectLockRetainUntilDate = objectLockRetainUntilDate
@@ -1635,14 +1732,14 @@ public struct CopyObjectInput: Swift.Sendable {
 
 extension CopyObjectInput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "CopyObjectInput(acl: \(Swift.String(describing: acl)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentType: \(Swift.String(describing: contentType)), copySource: \(Swift.String(describing: copySource)), copySourceIfMatch: \(Swift.String(describing: copySourceIfMatch)), copySourceIfModifiedSince: \(Swift.String(describing: copySourceIfModifiedSince)), copySourceIfNoneMatch: \(Swift.String(describing: copySourceIfNoneMatch)), copySourceIfUnmodifiedSince: \(Swift.String(describing: copySourceIfUnmodifiedSince)), copySourceSSECustomerAlgorithm: \(Swift.String(describing: copySourceSSECustomerAlgorithm)), copySourceSSECustomerKeyMD5: \(Swift.String(describing: copySourceSSECustomerKeyMD5)), expectedBucketOwner: \(Swift.String(describing: expectedBucketOwner)), expectedSourceBucketOwner: \(Swift.String(describing: expectedSourceBucketOwner)), expires: \(Swift.String(describing: expires)), grantFullControl: \(Swift.String(describing: grantFullControl)), grantRead: \(Swift.String(describing: grantRead)), grantReadACP: \(Swift.String(describing: grantReadACP)), grantWriteACP: \(Swift.String(describing: grantWriteACP)), ifMatch: \(Swift.String(describing: ifMatch)), ifNoneMatch: \(Swift.String(describing: ifNoneMatch)), key: \(Swift.String(describing: key)), metadata: \(Swift.String(describing: metadata)), metadataDirective: \(Swift.String(describing: metadataDirective)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), requestPayer: \(Swift.String(describing: requestPayer)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagging: \(Swift.String(describing: tagging)), taggingDirective: \(Swift.String(describing: taggingDirective)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), copySourceSSECustomerKey: \"CONTENT_REDACTED\", sseCustomerKey: \"CONTENT_REDACTED\", ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "CopyObjectInput(acl: \(Swift.String(describing: acl)), annotationDirective: \(Swift.String(describing: annotationDirective)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentType: \(Swift.String(describing: contentType)), copySource: \(Swift.String(describing: copySource)), copySourceIfMatch: \(Swift.String(describing: copySourceIfMatch)), copySourceIfModifiedSince: \(Swift.String(describing: copySourceIfModifiedSince)), copySourceIfNoneMatch: \(Swift.String(describing: copySourceIfNoneMatch)), copySourceIfUnmodifiedSince: \(Swift.String(describing: copySourceIfUnmodifiedSince)), copySourceSSECustomerAlgorithm: \(Swift.String(describing: copySourceSSECustomerAlgorithm)), copySourceSSECustomerKeyMD5: \(Swift.String(describing: copySourceSSECustomerKeyMD5)), expectedBucketOwner: \(Swift.String(describing: expectedBucketOwner)), expectedSourceBucketOwner: \(Swift.String(describing: expectedSourceBucketOwner)), expires: \(Swift.String(describing: expires)), grantFullControl: \(Swift.String(describing: grantFullControl)), grantRead: \(Swift.String(describing: grantRead)), grantReadACP: \(Swift.String(describing: grantReadACP)), grantWriteACP: \(Swift.String(describing: grantWriteACP)), ifMatch: \(Swift.String(describing: ifMatch)), ifNoneMatch: \(Swift.String(describing: ifNoneMatch)), key: \(Swift.String(describing: key)), metadata: \(Swift.String(describing: metadata)), metadataDirective: \(Swift.String(describing: metadataDirective)), objectLockEventHold: \(Swift.String(describing: objectLockEventHold)), objectLockEventHoldDurationDays: \(Swift.String(describing: objectLockEventHoldDurationDays)), objectLockEventHoldDurationYears: \(Swift.String(describing: objectLockEventHoldDurationYears)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), requestPayer: \(Swift.String(describing: requestPayer)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagging: \(Swift.String(describing: tagging)), taggingDirective: \(Swift.String(describing: taggingDirective)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), copySourceSSECustomerKey: \"CONTENT_REDACTED\", sseCustomerKey: \"CONTENT_REDACTED\", ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 extension S3ClientTypes {
 
     /// Container for all response elements.
     public struct CopyObjectResult: Swift.Sendable {
-        /// The Base64 encoded, 32-bit CRC32 checksum of the object. This checksum is only present if the object was uploaded with the object. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+        /// The Base64 encoded, 32-bit CRC32 checksum of the object. This checksum is only present if the checksum was uploaded with the object. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
         public var checksumCRC32: Swift.String?
         /// The Base64 encoded, 32-bit CRC32C checksum of the object. This checksum is only present if the checksum was uploaded with the object. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
         public var checksumCRC32C: Swift.String?
@@ -1763,10 +1860,10 @@ public struct BucketAlreadyExists: ClientRuntime.ModeledError, AWSClientRuntime.
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -1777,10 +1874,10 @@ public struct BucketAlreadyOwnedByYou: ClientRuntime.ModeledError, AWSClientRunt
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -2244,7 +2341,7 @@ public struct CreateBucketInput: Swift.Sendable {
 public struct CreateBucketOutput: Swift.Sendable {
     /// The Amazon Resource Name (ARN) of the S3 bucket. ARNs uniquely identify Amazon Web Services resources across all of Amazon Web Services. This parameter is only supported for S3 directory buckets. For more information, see [Using tags with directory buckets](https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-tagging.html).
     public var bucketArn: Swift.String?
-    /// A forward slash followed by the name of the bucket.
+    /// A forward slash followed by the name of the bucket for all account regional namespace buckets and all global general purpose buckets created in us-east-1. For example, /amzn-s3-demo-bucket. For global general purpose buckets created in other Amazon Web Services Regions, the Location field is the global endpoint URL. For example, http://amzn-s3-demo-bucket.s3.amazonaws.com/.
     public var location: Swift.String?
 
     public init(
@@ -2258,12 +2355,12 @@ public struct CreateBucketOutput: Swift.Sendable {
 
 extension S3ClientTypes {
 
-    public enum InventoryConfigurationState: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+    public enum AnnotationConfigurationState: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
         case disabled
         case enabled
         case sdkUnknown(Swift.String)
 
-        public static var allCases: [InventoryConfigurationState] {
+        public static var allCases: [AnnotationConfigurationState] {
             return [
                 .disabled,
                 .enabled
@@ -2330,6 +2427,59 @@ extension S3ClientTypes {
         ) {
             self.kmsKeyArn = kmsKeyArn
             self.sseAlgorithm = sseAlgorithm
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    /// Specifies the configuration for the annotation table associated with a bucket's Amazon S3 Metadata configuration. The annotation table is an Iceberg table that records annotation events for objects in the bucket.
+    public struct AnnotationTableConfiguration: Swift.Sendable {
+        /// The state of the annotation table. Valid values are ENABLED and DISABLED.
+        /// This member is required.
+        public var configurationState: S3ClientTypes.AnnotationConfigurationState?
+        /// The encryption settings for an S3 Metadata journal table or inventory table configuration.
+        public var encryptionConfiguration: S3ClientTypes.MetadataTableEncryptionConfiguration?
+        /// The ARN of the IAM role used to manage the annotation table.
+        public var role: Swift.String?
+
+        public init(
+            configurationState: S3ClientTypes.AnnotationConfigurationState? = nil,
+            encryptionConfiguration: S3ClientTypes.MetadataTableEncryptionConfiguration? = nil,
+            role: Swift.String? = nil
+        ) {
+            self.configurationState = configurationState
+            self.encryptionConfiguration = encryptionConfiguration
+            self.role = role
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    public enum InventoryConfigurationState: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case disabled
+        case enabled
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [InventoryConfigurationState] {
+            return [
+                .disabled,
+                .enabled
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .disabled: return "DISABLED"
+            case .enabled: return "ENABLED"
+            case let .sdkUnknown(s): return s
+            }
         }
     }
 }
@@ -2427,6 +2577,8 @@ extension S3ClientTypes {
 
     /// The S3 Metadata configuration for a general purpose bucket.
     public struct MetadataConfiguration: Swift.Sendable {
+        /// Optional annotation table configuration to include with the metadata configuration.
+        public var annotationTableConfiguration: S3ClientTypes.AnnotationTableConfiguration?
         /// The inventory table configuration for a metadata configuration.
         public var inventoryTableConfiguration: S3ClientTypes.InventoryTableConfiguration?
         /// The journal table configuration for a metadata configuration.
@@ -2434,9 +2586,11 @@ extension S3ClientTypes {
         public var journalTableConfiguration: S3ClientTypes.JournalTableConfiguration?
 
         public init(
+            annotationTableConfiguration: S3ClientTypes.AnnotationTableConfiguration? = nil,
             inventoryTableConfiguration: S3ClientTypes.InventoryTableConfiguration? = nil,
             journalTableConfiguration: S3ClientTypes.JournalTableConfiguration? = nil
         ) {
+            self.annotationTableConfiguration = annotationTableConfiguration
             self.inventoryTableConfiguration = inventoryTableConfiguration
             self.journalTableConfiguration = journalTableConfiguration
         }
@@ -2709,6 +2863,12 @@ public struct CreateMultipartUploadInput: Swift.Sendable {
     public var key: Swift.String?
     /// A map of metadata to store with the object in S3.
     public var metadata: [Swift.String: Swift.String]?
+    /// Specifies the event hold status to apply to the uploaded object. Set to ON to enable or OFF to disable. This functionality is not supported for directory buckets.
+    public var objectLockEventHold: S3ClientTypes.ObjectLockEventHold?
+    /// Specifies the event hold duration in days to apply to the uploaded object. You cannot specify a duration in both days and years. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationDays: Swift.Int?
+    /// Specifies the event hold duration in years to apply to the uploaded object. You cannot specify a duration in both days and years. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationYears: Swift.Int?
     /// Specifies whether you want to apply a legal hold to the uploaded object. This functionality is not supported for directory buckets.
     public var objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus?
     /// Specifies the Object Lock mode that you want to apply to the uploaded object. This functionality is not supported for directory buckets.
@@ -2733,7 +2893,7 @@ public struct CreateMultipartUploadInput: Swift.Sendable {
     public var ssekmsEncryptionContext: Swift.String?
     /// Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If the KMS key doesn't exist in the same account that's issuing the command, you must use the full Key ARN not the Key ID. General purpose buckets - If you specify x-amz-server-side-encryption with aws:kms or aws:kms:dsse, this header specifies the ID (Key ID, Key ARN, or Key Alias) of the KMS key to use. If you specify x-amz-server-side-encryption:aws:kms or x-amz-server-side-encryption:aws:kms:dsse, but do not provide x-amz-server-side-encryption-aws-kms-key-id, Amazon S3 uses the Amazon Web Services managed key (aws/s3) to protect the data. Directory buckets - To encrypt data using SSE-KMS, it's recommended to specify the x-amz-server-side-encryption header to aws:kms. Then, the x-amz-server-side-encryption-aws-kms-key-id header implicitly uses the bucket's default KMS customer managed key ID. If you want to explicitly set the  x-amz-server-side-encryption-aws-kms-key-id header, it must match the bucket's default customer managed key (using key ID or ARN, not alias). Your SSE-KMS configuration can only support 1 [customer managed key](https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#customer-cmk) per directory bucket's lifetime. The [Amazon Web Services managed key](https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#aws-managed-cmk) (aws/s3) isn't supported. Incorrect key specification results in an HTTP 400 Bad Request error.
     public var ssekmsKeyId: Swift.String?
-    /// By default, Amazon S3 uses the STANDARD Storage Class to store newly created objects. The STANDARD storage class provides high durability and high availability. Depending on performance needs, you can specify a different Storage Class. For more information, see [Storage Classes](https://docs.aws.amazon.com/AmazonS3/latest/dev/storage-class-intro.html) in the Amazon S3 User Guide.
+    /// If you don't specify a storage class, Amazon S3 uses the bucket's default storage class, which is STANDARD unless you set a different default. For more information, see [Setting the default storage class for a bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html) in the Amazon S3 User Guide. A storage class that you specify on the request takes precedence over the bucket default. The STANDARD storage class provides high durability and high availability. Depending on performance needs, you can specify a different Storage Class. For more information, see [Storage Classes](https://docs.aws.amazon.com/AmazonS3/latest/dev/storage-class-intro.html) in the Amazon S3 User Guide.
     ///
     /// * Directory buckets only support EXPRESS_ONEZONE (the S3 Express One Zone storage class) in Availability Zones and ONEZONE_IA (the S3 One Zone-Infrequent Access storage class) in Dedicated Local Zones.
     ///
@@ -2763,6 +2923,9 @@ public struct CreateMultipartUploadInput: Swift.Sendable {
         grantWriteACP: Swift.String? = nil,
         key: Swift.String? = nil,
         metadata: [Swift.String: Swift.String]? = nil,
+        objectLockEventHold: S3ClientTypes.ObjectLockEventHold? = nil,
+        objectLockEventHoldDurationDays: Swift.Int? = nil,
+        objectLockEventHoldDurationYears: Swift.Int? = nil,
         objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus? = nil,
         objectLockMode: S3ClientTypes.ObjectLockMode? = nil,
         objectLockRetainUntilDate: Foundation.Date? = nil,
@@ -2795,6 +2958,9 @@ public struct CreateMultipartUploadInput: Swift.Sendable {
         self.grantWriteACP = grantWriteACP
         self.key = key
         self.metadata = metadata
+        self.objectLockEventHold = objectLockEventHold
+        self.objectLockEventHoldDurationDays = objectLockEventHoldDurationDays
+        self.objectLockEventHoldDurationYears = objectLockEventHoldDurationYears
         self.objectLockLegalHoldStatus = objectLockLegalHoldStatus
         self.objectLockMode = objectLockMode
         self.objectLockRetainUntilDate = objectLockRetainUntilDate
@@ -2813,7 +2979,7 @@ public struct CreateMultipartUploadInput: Swift.Sendable {
 
 extension CreateMultipartUploadInput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "CreateMultipartUploadInput(acl: \(Swift.String(describing: acl)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), checksumType: \(Swift.String(describing: checksumType)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentType: \(Swift.String(describing: contentType)), expectedBucketOwner: \(Swift.String(describing: expectedBucketOwner)), expires: \(Swift.String(describing: expires)), grantFullControl: \(Swift.String(describing: grantFullControl)), grantRead: \(Swift.String(describing: grantRead)), grantReadACP: \(Swift.String(describing: grantReadACP)), grantWriteACP: \(Swift.String(describing: grantWriteACP)), key: \(Swift.String(describing: key)), metadata: \(Swift.String(describing: metadata)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), requestPayer: \(Swift.String(describing: requestPayer)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagging: \(Swift.String(describing: tagging)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), sseCustomerKey: \"CONTENT_REDACTED\", ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "CreateMultipartUploadInput(acl: \(Swift.String(describing: acl)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), checksumType: \(Swift.String(describing: checksumType)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentType: \(Swift.String(describing: contentType)), expectedBucketOwner: \(Swift.String(describing: expectedBucketOwner)), expires: \(Swift.String(describing: expires)), grantFullControl: \(Swift.String(describing: grantFullControl)), grantRead: \(Swift.String(describing: grantRead)), grantReadACP: \(Swift.String(describing: grantReadACP)), grantWriteACP: \(Swift.String(describing: grantWriteACP)), key: \(Swift.String(describing: key)), metadata: \(Swift.String(describing: metadata)), objectLockEventHold: \(Swift.String(describing: objectLockEventHold)), objectLockEventHoldDurationDays: \(Swift.String(describing: objectLockEventHoldDurationDays)), objectLockEventHoldDurationYears: \(Swift.String(describing: objectLockEventHoldDurationYears)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), requestPayer: \(Swift.String(describing: requestPayer)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagging: \(Swift.String(describing: tagging)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), sseCustomerKey: \"CONTENT_REDACTED\", ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 public struct CreateMultipartUploadOutput: Swift.Sendable {
@@ -2845,6 +3011,8 @@ public struct CreateMultipartUploadOutput: Swift.Sendable {
     public var ssekmsKeyId: Swift.String?
     /// ID for the initiated multipart upload.
     public var uploadId: Swift.String?
+    /// Version ID of the object. Returns the Version ID of the object for the initiated multipart upload, if bucket versioning is enabled. This functionality is not supported for directory buckets.
+    public var versionId: Swift.String?
 
     public init(
         abortDate: Foundation.Date? = nil,
@@ -2860,7 +3028,8 @@ public struct CreateMultipartUploadOutput: Swift.Sendable {
         sseCustomerKeyMD5: Swift.String? = nil,
         ssekmsEncryptionContext: Swift.String? = nil,
         ssekmsKeyId: Swift.String? = nil,
-        uploadId: Swift.String? = nil
+        uploadId: Swift.String? = nil,
+        versionId: Swift.String? = nil
     ) {
         self.abortDate = abortDate
         self.abortRuleId = abortRuleId
@@ -2876,12 +3045,13 @@ public struct CreateMultipartUploadOutput: Swift.Sendable {
         self.ssekmsEncryptionContext = ssekmsEncryptionContext
         self.ssekmsKeyId = ssekmsKeyId
         self.uploadId = uploadId
+        self.versionId = versionId
     }
 }
 
 extension CreateMultipartUploadOutput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "CreateMultipartUploadOutput(abortDate: \(Swift.String(describing: abortDate)), abortRuleId: \(Swift.String(describing: abortRuleId)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), checksumType: \(Swift.String(describing: checksumType)), key: \(Swift.String(describing: key)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), uploadId: \(Swift.String(describing: uploadId)), ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "CreateMultipartUploadOutput(abortDate: \(Swift.String(describing: abortDate)), abortRuleId: \(Swift.String(describing: abortRuleId)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), checksumType: \(Swift.String(describing: checksumType)), key: \(Swift.String(describing: key)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), uploadId: \(Swift.String(describing: uploadId)), versionId: \(Swift.String(describing: versionId)), ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 /// The specified bucket does not exist.
@@ -2890,10 +3060,10 @@ public struct NoSuchBucket: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3Se
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -3361,6 +3531,73 @@ public struct DeleteObjectOutput: Swift.Sendable {
     }
 }
 
+/// The specified key does not exist.
+public struct NoSuchKey: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "NoSuchKey" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+public struct DeleteObjectAnnotationInput: Swift.Sendable {
+    /// The name of the annotation to delete. Annotation names are UTF-8 encoded and cannot start with aws or s3 (case-insensitive). Length Constraints: Minimum length of 1. Maximum length of 512 bytes.
+    /// This member is required.
+    public var annotationName: Swift.String?
+    /// The name of the bucket that contains the object.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// The account ID of the expected bucket owner.
+    public var expectedBucketOwner: Swift.String?
+    /// The object key.
+    /// This member is required.
+    public var key: Swift.String?
+    /// If specified, the operation only succeeds if the object's ETag matches the provided value.
+    public var objectIfMatch: Swift.String?
+    /// Confirms that the requester knows that they will be charged for the request. Bucket owners need not specify this parameter in their requests. If either the source or destination S3 bucket has Requester Pays enabled, the requester will pay for the corresponding charges. For information about downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets](https://docs.aws.amazon.com/AmazonS3/latest/dev/ObjectsinRequesterPaysBuckets.html) in the Amazon S3 User Guide. This functionality is not supported for directory buckets.
+    public var requestPayer: S3ClientTypes.RequestPayer?
+    /// The version ID of the object.
+    public var versionId: Swift.String?
+
+    public init(
+        annotationName: Swift.String? = nil,
+        bucket: Swift.String? = nil,
+        expectedBucketOwner: Swift.String? = nil,
+        key: Swift.String? = nil,
+        objectIfMatch: Swift.String? = nil,
+        requestPayer: S3ClientTypes.RequestPayer? = nil,
+        versionId: Swift.String? = nil
+    ) {
+        self.annotationName = annotationName
+        self.bucket = bucket
+        self.expectedBucketOwner = expectedBucketOwner
+        self.key = key
+        self.objectIfMatch = objectIfMatch
+        self.requestPayer = requestPayer
+        self.versionId = versionId
+    }
+}
+
+public struct DeleteObjectAnnotationOutput: Swift.Sendable {
+    /// The version ID of the object that the annotation was deleted from.
+    public var objectVersionId: Swift.String?
+    /// If present, indicates that the requester was successfully charged for the request. For more information, see [Using Requester Pays buckets for storage transfers and usage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html) in the Amazon Simple Storage Service user guide. This functionality is not supported for directory buckets.
+    public var requestCharged: S3ClientTypes.RequestCharged?
+
+    public init(
+        objectVersionId: Swift.String? = nil,
+        requestCharged: S3ClientTypes.RequestCharged? = nil
+    ) {
+        self.objectVersionId = objectVersionId
+        self.requestCharged = requestCharged
+    }
+}
+
 extension S3ClientTypes {
 
     /// Object Identifier is unique value to identify objects.
@@ -3502,7 +3739,7 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
-    /// Container for all error elements.
+    /// For information about using the Amazon S3 API—including error handling—see the [Amazon S3 Developer Guide](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/Welcome.html). Container for all error elements.
     public struct Error: Swift.Sendable {
         /// The error code is a string that uniquely identifies an error condition. It is meant to be read and understood by programs that detect and handle errors by type. The following is a list of Amazon S3 error codes. For more information, see [Error responses](https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html).
         ///
@@ -3512,8 +3749,6 @@ extension S3ClientTypes {
         /// * Description: Access Denied
         ///
         /// * HTTP Status Code: 403 Forbidden
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3525,8 +3760,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3537,8 +3770,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3548,8 +3779,6 @@ extension S3ClientTypes {
         /// * Description: The email address you provided is associated with more than one account.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3573,8 +3802,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3584,8 +3811,6 @@ extension S3ClientTypes {
         /// * Description: The requested bucket name is not available. The bucket namespace is shared by all users of the system. Please select a different name and try again.
         ///
         /// * HTTP Status Code: 409 Conflict
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3597,8 +3822,6 @@ extension S3ClientTypes {
         ///
         /// * Code: 409 Conflict (in all Regions except the North Virginia Region)
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3608,8 +3831,6 @@ extension S3ClientTypes {
         /// * Description: The bucket you tried to delete is not empty.
         ///
         /// * HTTP Status Code: 409 Conflict
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3621,8 +3842,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3632,8 +3851,6 @@ extension S3ClientTypes {
         /// * Description: Cross-location logging not allowed. Buckets in one geographic location cannot log information to a bucket in another location.
         ///
         /// * HTTP Status Code: 403 Forbidden
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3645,8 +3862,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3656,8 +3871,6 @@ extension S3ClientTypes {
         /// * Description: Your proposed upload exceeds the maximum allowed object size.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3669,8 +3882,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3680,8 +3891,6 @@ extension S3ClientTypes {
         /// * Description: Indicates that the versioning configuration specified in the request is invalid.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3693,8 +3902,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3704,8 +3911,6 @@ extension S3ClientTypes {
         /// * Description: POST requires exactly one file upload per request.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3717,8 +3922,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3728,8 +3931,6 @@ extension S3ClientTypes {
         /// * Description: We encountered an internal error. Please try again.
         ///
         /// * HTTP Status Code: 500 Internal Server Error
-        ///
-        /// * SOAP Fault Code Prefix: Server
         ///
         ///
         ///
@@ -3741,8 +3942,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3752,8 +3951,6 @@ extension S3ClientTypes {
         /// * Description: You must specify the Anonymous role.
         ///
         /// * HTTP Status Code: N/A
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3765,8 +3962,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3776,8 +3971,6 @@ extension S3ClientTypes {
         /// * Description: The specified bucket is not valid.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3789,8 +3982,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 409 Conflict
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3800,8 +3991,6 @@ extension S3ClientTypes {
         /// * Description: The Content-MD5 you specified is not valid.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3813,8 +4002,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3824,8 +4011,6 @@ extension S3ClientTypes {
         /// * Description: The specified location constraint is not valid. For more information about Regions, see [How to Select a Region for Your Buckets](https://docs.aws.amazon.com/AmazonS3/latest/dev/UsingBucket.html#access-bucket-intro).
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3837,8 +4022,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3848,8 +4031,6 @@ extension S3ClientTypes {
         /// * Description: One or more of the specified parts could not be found. The part might not have been uploaded, or the specified entity tag might not have matched the part's entity tag.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3861,8 +4042,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3872,8 +4051,6 @@ extension S3ClientTypes {
         /// * Description: All access to this object has been disabled. Please contact Amazon Web Services Support for further assistance.
         ///
         /// * HTTP Status Code: 403 Forbidden
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3885,8 +4062,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -3896,8 +4071,6 @@ extension S3ClientTypes {
         /// * Description: The requested range cannot be satisfied.
         ///
         /// * HTTP Status Code: 416 Requested Range Not Satisfiable
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -3910,18 +4083,6 @@ extension S3ClientTypes {
         /// * HTTP Status Code: 400 Bad Request
         ///
         /// * Code: N/A
-        ///
-        ///
-        ///
-        ///
-        ///
-        /// * Code: InvalidRequest
-        ///
-        /// * Description: SOAP requests must be made over an HTTPS connection.
-        ///
-        /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4017,20 +4178,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
-        ///
-        ///
-        ///
-        ///
-        /// * Code: InvalidSOAPRequest
-        ///
-        /// * Description: The SOAP request body is invalid.
-        ///
-        /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4040,8 +4187,6 @@ extension S3ClientTypes {
         /// * Description: The storage class you specified is not valid.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4053,8 +4198,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4064,8 +4207,6 @@ extension S3ClientTypes {
         /// * Description: The provided token is malformed or otherwise invalid.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4077,8 +4218,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4088,8 +4227,6 @@ extension S3ClientTypes {
         /// * Description: Your key is too long.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4101,8 +4238,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4112,8 +4247,6 @@ extension S3ClientTypes {
         /// * Description: The body of your POST request is not well-formed multipart/form-data.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4125,8 +4258,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4136,8 +4267,6 @@ extension S3ClientTypes {
         /// * Description: Your request was too big.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4149,8 +4278,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4160,8 +4287,6 @@ extension S3ClientTypes {
         /// * Description: Your metadata headers exceed the maximum allowed metadata size.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4173,20 +4298,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 405 Method Not Allowed
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
-        ///
-        ///
-        ///
-        ///
-        /// * Code: MissingAttachment
-        ///
-        /// * Description: A SOAP attachment was expected, but none were found.
-        ///
-        /// * HTTP Status Code: N/A
-        ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4196,8 +4307,6 @@ extension S3ClientTypes {
         /// * Description: You must provide the Content-Length HTTP header.
         ///
         /// * HTTP Status Code: 411 Length Required
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4209,20 +4318,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
-        ///
-        ///
-        ///
-        ///
-        /// * Code: MissingSecurityElement
-        ///
-        /// * Description: The SOAP 1.1 request is missing a security element.
-        ///
-        /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4232,8 +4327,6 @@ extension S3ClientTypes {
         /// * Description: Your request is missing a required header.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4245,8 +4338,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4256,8 +4347,6 @@ extension S3ClientTypes {
         /// * Description: The specified bucket does not exist.
         ///
         /// * HTTP Status Code: 404 Not Found
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4269,8 +4358,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 404 Not Found
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4280,8 +4367,6 @@ extension S3ClientTypes {
         /// * Description: The specified key does not exist.
         ///
         /// * HTTP Status Code: 404 Not Found
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4293,8 +4378,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 404 Not Found
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4304,8 +4387,6 @@ extension S3ClientTypes {
         /// * Description: The specified multipart upload does not exist. The upload ID might be invalid, or the multipart upload might have been aborted or completed.
         ///
         /// * HTTP Status Code: 404 Not Found
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4317,8 +4398,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 404 Not Found
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4328,8 +4407,6 @@ extension S3ClientTypes {
         /// * Description: A header you provided implies functionality that is not implemented.
         ///
         /// * HTTP Status Code: 501 Not Implemented
-        ///
-        /// * SOAP Fault Code Prefix: Server
         ///
         ///
         ///
@@ -4341,8 +4418,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4352,8 +4427,6 @@ extension S3ClientTypes {
         /// * Description: A conflicting conditional action is currently in progress against this resource. Try again.
         ///
         /// * HTTP Status Code: 409 Conflict
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4365,8 +4438,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 301 Moved Permanently
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4376,8 +4447,6 @@ extension S3ClientTypes {
         /// * Description: At least one of the preconditions you specified did not hold.
         ///
         /// * HTTP Status Code: 412 Precondition Failed
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4389,8 +4458,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 307 Moved Temporarily
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4400,8 +4467,6 @@ extension S3ClientTypes {
         /// * Description: Object restore is already in progress.
         ///
         /// * HTTP Status Code: 409 Conflict
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4413,8 +4478,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4424,8 +4487,6 @@ extension S3ClientTypes {
         /// * Description: Your socket connection to the server was not read from or written to within the timeout period.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4437,8 +4498,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 403 Forbidden
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4449,19 +4508,15 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
         ///
         /// * Code: SignatureDoesNotMatch
         ///
-        /// * Description: The request signature we calculated does not match the signature you provided. Check your Amazon Web Services secret access key and signing method. For more information, see [REST Authentication](https://docs.aws.amazon.com/AmazonS3/latest/dev/RESTAuthentication.html) and [SOAP Authentication](https://docs.aws.amazon.com/AmazonS3/latest/dev/SOAPAuthentication.html) for details.
+        /// * Description: The request signature we calculated does not match the signature you provided. Check your Amazon Web Services secret access key and signing method. For more information, see [REST Authentication](https://docs.aws.amazon.com/AmazonS3/latest/dev/RESTAuthentication.html) for details.
         ///
         /// * HTTP Status Code: 403 Forbidden
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4473,8 +4528,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 503 Service Unavailable
         ///
-        /// * SOAP Fault Code Prefix: Server
-        ///
         ///
         ///
         ///
@@ -4484,8 +4537,6 @@ extension S3ClientTypes {
         /// * Description: Reduce your request rate.
         ///
         /// * HTTP Status Code: 503 Slow Down
-        ///
-        /// * SOAP Fault Code Prefix: Server
         ///
         ///
         ///
@@ -4497,8 +4548,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 307 Moved Temporarily
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4508,8 +4557,6 @@ extension S3ClientTypes {
         /// * Description: The provided token must be refreshed.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4521,8 +4568,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4532,8 +4577,6 @@ extension S3ClientTypes {
         /// * Description: This request does not support content.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         ///
         ///
         ///
@@ -4545,8 +4588,6 @@ extension S3ClientTypes {
         ///
         /// * HTTP Status Code: 400 Bad Request
         ///
-        /// * SOAP Fault Code Prefix: Client
-        ///
         ///
         ///
         ///
@@ -4556,8 +4597,6 @@ extension S3ClientTypes {
         /// * Description: The bucket POST must contain the specified field name. If it is specified, check the order of the fields.
         ///
         /// * HTTP Status Code: 400 Bad Request
-        ///
-        /// * SOAP Fault Code Prefix: Client
         public var code: Swift.String?
         /// The error key.
         public var key: Swift.String?
@@ -5028,6 +5067,78 @@ public struct GetBucketCorsOutput: Swift.Sendable {
         corsRules: [S3ClientTypes.CORSRule]? = nil
     ) {
         self.corsRules = corsRules
+    }
+}
+
+public struct GetBucketDefaultStorageClassInput: Swift.Sendable {
+    /// The name of the general purpose bucket.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// The Amazon Web Services account ID of the general purpose bucket's owner.
+    public var expectedBucketOwner: Swift.String?
+
+    public init(
+        bucket: Swift.String? = nil,
+        expectedBucketOwner: Swift.String? = nil
+    ) {
+        self.bucket = bucket
+        self.expectedBucketOwner = expectedBucketOwner
+    }
+}
+
+extension S3ClientTypes {
+
+    public enum BucketDefaultStorageClass: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case intelligentTiering
+        case standard
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [BucketDefaultStorageClass] {
+            return [
+                .intelligentTiering,
+                .standard
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .intelligentTiering: return "INTELLIGENT_TIERING"
+            case .standard: return "STANDARD"
+            case let .sdkUnknown(s): return s
+            }
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    /// The configuration that specifies the default storage class of the general purpose bucket. Amazon S3 applies the default storage class to new objects that you write to the bucket without the x-amz-storage-class request header. For more information, see [Setting the default storage class for a bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html) in the Amazon S3 User Guide.
+    public struct DefaultStorageClassConfiguration: Swift.Sendable {
+        /// The default storage class of the general purpose bucket. Valid values are STANDARD and INTELLIGENT_TIERING.
+        /// This member is required.
+        public var defaultStorageClass: S3ClientTypes.BucketDefaultStorageClass?
+
+        public init(
+            defaultStorageClass: S3ClientTypes.BucketDefaultStorageClass? = nil
+        ) {
+            self.defaultStorageClass = defaultStorageClass
+        }
+    }
+}
+
+public struct GetBucketDefaultStorageClassOutput: Swift.Sendable {
+    /// The configuration that specifies the default storage class of the general purpose bucket.
+    public var defaultStorageClassConfiguration: S3ClientTypes.DefaultStorageClassConfiguration?
+
+    public init(
+        defaultStorageClassConfiguration: S3ClientTypes.DefaultStorageClassConfiguration? = nil
+    ) {
+        self.defaultStorageClassConfiguration = defaultStorageClassConfiguration
     }
 }
 
@@ -5599,10 +5710,13 @@ extension S3ClientTypes {
         case etag
         case encryptionstatus
         case intelligenttieringaccesstier
+        case intelligenttieringreferencedate
         case ismultipartuploaded
         case lastmodifieddate
         case lifecycleexpirationdate
         case objectaccesscontrollist
+        case objectlockeventholdduration
+        case objectlockeventholdstatus
         case objectlocklegalholdstatus
         case objectlockmode
         case objectlockretainuntildate
@@ -5619,10 +5733,13 @@ extension S3ClientTypes {
                 .etag,
                 .encryptionstatus,
                 .intelligenttieringaccesstier,
+                .intelligenttieringreferencedate,
                 .ismultipartuploaded,
                 .lastmodifieddate,
                 .lifecycleexpirationdate,
                 .objectaccesscontrollist,
+                .objectlockeventholdduration,
+                .objectlockeventholdstatus,
                 .objectlocklegalholdstatus,
                 .objectlockmode,
                 .objectlockretainuntildate,
@@ -5645,10 +5762,13 @@ extension S3ClientTypes {
             case .etag: return "ETag"
             case .encryptionstatus: return "EncryptionStatus"
             case .intelligenttieringaccesstier: return "IntelligentTieringAccessTier"
+            case .intelligenttieringreferencedate: return "IntelligentTieringReferenceDate"
             case .ismultipartuploaded: return "IsMultipartUploaded"
             case .lastmodifieddate: return "LastModifiedDate"
             case .lifecycleexpirationdate: return "LifecycleExpirationDate"
             case .objectaccesscontrollist: return "ObjectAccessControlList"
+            case .objectlockeventholdduration: return "ObjectLockEventHoldDuration"
+            case .objectlockeventholdstatus: return "ObjectLockEventHoldStatus"
             case .objectlocklegalholdstatus: return "ObjectLockLegalHoldStatus"
             case .objectlockmode: return "ObjectLockMode"
             case .objectlockretainuntildate: return "ObjectLockRetainUntilDate"
@@ -5977,7 +6097,7 @@ extension S3ClientTypes {
     public struct Transition: Swift.Sendable {
         /// Indicates when objects are transitioned to the specified storage class. The date value must be in ISO 8601 format. The time is always midnight UTC.
         public var date: Foundation.Date?
-        /// Indicates the number of days after creation when objects are transitioned to the specified storage class. If the specified storage class is INTELLIGENT_TIERING, GLACIER_IR, GLACIER, or DEEP_ARCHIVE, valid values are 0 or positive integers. If the specified storage class is STANDARD_IA or ONEZONE_IA, valid values are positive integers greater than 30. Be aware that some storage classes have a minimum storage duration and that you're charged for transitioning objects before their minimum storage duration. For more information, see [ Constraints and considerations for transitions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html#lifecycle-configuration-constraints) in the Amazon S3 User Guide.
+        /// Indicates the number of days after creation when objects are transitioned to the specified storage class. The value can be 0 or any positive integer. Be aware that some storage classes have a minimum storage duration and that you're charged for transitioning objects before their minimum storage duration. For more information, see [ Constraints and considerations for transitions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html#lifecycle-configuration-constraints) in the Amazon S3 User Guide.
         public var days: Swift.Int?
         /// The storage class to which you want the object to transition.
         public var storageClass: S3ClientTypes.TransitionStorageClass?
@@ -6318,58 +6438,6 @@ public struct GetBucketMetadataConfigurationInput: Swift.Sendable {
 
 extension S3ClientTypes {
 
-    public enum S3TablesBucketType: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
-        case aws
-        case customer
-        case sdkUnknown(Swift.String)
-
-        public static var allCases: [S3TablesBucketType] {
-            return [
-                .aws,
-                .customer
-            ]
-        }
-
-        public init?(rawValue: Swift.String) {
-            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
-            self = value ?? Self.sdkUnknown(rawValue)
-        }
-
-        public var rawValue: Swift.String {
-            switch self {
-            case .aws: return "aws"
-            case .customer: return "customer"
-            case let .sdkUnknown(s): return s
-            }
-        }
-    }
-}
-
-extension S3ClientTypes {
-
-    /// The destination information for the S3 Metadata configuration.
-    public struct DestinationResult: Swift.Sendable {
-        /// The Amazon Resource Name (ARN) of the table bucket where the metadata configuration is stored.
-        public var tableBucketArn: Swift.String?
-        /// The type of the table bucket where the metadata configuration is stored. The aws value indicates an Amazon Web Services managed table bucket, and the customer value indicates a customer-managed table bucket. V2 metadata configurations are stored in Amazon Web Services managed table buckets, and V1 metadata configurations are stored in customer-managed table buckets.
-        public var tableBucketType: S3ClientTypes.S3TablesBucketType?
-        /// The namespace in the table bucket where the metadata tables for a metadata configuration are stored.
-        public var tableNamespace: Swift.String?
-
-        public init(
-            tableBucketArn: Swift.String? = nil,
-            tableBucketType: S3ClientTypes.S3TablesBucketType? = nil,
-            tableNamespace: Swift.String? = nil
-        ) {
-            self.tableBucketArn = tableBucketArn
-            self.tableBucketType = tableBucketType
-            self.tableNamespace = tableNamespace
-        }
-    }
-}
-
-extension S3ClientTypes {
-
     /// If an S3 Metadata V1 CreateBucketMetadataTableConfiguration or V2 CreateBucketMetadataConfiguration request succeeds, but S3 Metadata was unable to create the table, this structure contains the error code and error message. If you created your S3 Metadata configuration before July 15, 2025, we recommend that you delete and re-create your configuration by using [CreateBucketMetadataConfiguration](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html) so that you can expire journal table records and create a live inventory table.
     public struct ErrorDetails: Swift.Sendable {
         /// If the V1 CreateBucketMetadataTableConfiguration request succeeds, but S3 Metadata was unable to create the table, this structure contains the error code. The possible error codes and error messages are as follows:
@@ -6445,6 +6513,94 @@ extension S3ClientTypes {
         ) {
             self.errorCode = errorCode
             self.errorMessage = errorMessage
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    /// Contains the current state of the annotation table associated with a bucket's Amazon S3 Metadata configuration, including its provisioning status and identifiers.
+    public struct AnnotationTableConfigurationResult: Swift.Sendable {
+        /// The current configuration state of the annotation table.
+        /// This member is required.
+        public var configurationState: S3ClientTypes.AnnotationConfigurationState?
+        /// If an S3 Metadata V1 CreateBucketMetadataTableConfiguration or V2 CreateBucketMetadataConfiguration request succeeds, but S3 Metadata was unable to create the table, this structure contains the error code and error message. If you created your S3 Metadata configuration before July 15, 2025, we recommend that you delete and re-create your configuration by using [CreateBucketMetadataConfiguration](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html) so that you can expire journal table records and create a live inventory table.
+        public var error: S3ClientTypes.ErrorDetails?
+        /// The ARN of the IAM role associated with the annotation table.
+        public var role: Swift.String?
+        /// The ARN of the annotation table.
+        public var tableArn: Swift.String?
+        /// The name of the annotation table.
+        public var tableName: Swift.String?
+        /// The provisioning status of the annotation table. Possible values: CREATING, BACKFILLING, ACTIVE, FAILED.
+        public var tableStatus: Swift.String?
+
+        public init(
+            configurationState: S3ClientTypes.AnnotationConfigurationState? = nil,
+            error: S3ClientTypes.ErrorDetails? = nil,
+            role: Swift.String? = nil,
+            tableArn: Swift.String? = nil,
+            tableName: Swift.String? = nil,
+            tableStatus: Swift.String? = nil
+        ) {
+            self.configurationState = configurationState
+            self.error = error
+            self.role = role
+            self.tableArn = tableArn
+            self.tableName = tableName
+            self.tableStatus = tableStatus
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    public enum S3TablesBucketType: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case aws
+        case customer
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [S3TablesBucketType] {
+            return [
+                .aws,
+                .customer
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .aws: return "aws"
+            case .customer: return "customer"
+            case let .sdkUnknown(s): return s
+            }
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    /// The destination information for the S3 Metadata configuration.
+    public struct DestinationResult: Swift.Sendable {
+        /// The Amazon Resource Name (ARN) of the table bucket where the metadata configuration is stored.
+        public var tableBucketArn: Swift.String?
+        /// The type of the table bucket where the metadata configuration is stored. The aws value indicates an Amazon Web Services managed table bucket, and the customer value indicates a customer-managed table bucket. V2 metadata configurations are stored in Amazon Web Services managed table buckets, and V1 metadata configurations are stored in customer-managed table buckets.
+        public var tableBucketType: S3ClientTypes.S3TablesBucketType?
+        /// The namespace in the table bucket where the metadata tables for a metadata configuration are stored.
+        public var tableNamespace: Swift.String?
+
+        public init(
+            tableBucketArn: Swift.String? = nil,
+            tableBucketType: S3ClientTypes.S3TablesBucketType? = nil,
+            tableNamespace: Swift.String? = nil
+        ) {
+            self.tableBucketArn = tableBucketArn
+            self.tableBucketType = tableBucketType
+            self.tableNamespace = tableNamespace
         }
     }
 }
@@ -6533,6 +6689,8 @@ extension S3ClientTypes {
 
     /// The S3 Metadata configuration for a general purpose bucket.
     public struct MetadataConfigurationResult: Swift.Sendable {
+        /// The annotation table configuration result, if an annotation table is configured.
+        public var annotationTableConfigurationResult: S3ClientTypes.AnnotationTableConfigurationResult?
         /// The destination settings for a metadata configuration.
         /// This member is required.
         public var destinationResult: S3ClientTypes.DestinationResult?
@@ -6542,10 +6700,12 @@ extension S3ClientTypes {
         public var journalTableConfigurationResult: S3ClientTypes.JournalTableConfigurationResult?
 
         public init(
+            annotationTableConfigurationResult: S3ClientTypes.AnnotationTableConfigurationResult? = nil,
             destinationResult: S3ClientTypes.DestinationResult? = nil,
             inventoryTableConfigurationResult: S3ClientTypes.InventoryTableConfigurationResult? = nil,
             journalTableConfigurationResult: S3ClientTypes.JournalTableConfigurationResult? = nil
         ) {
+            self.annotationTableConfigurationResult = annotationTableConfigurationResult
             self.destinationResult = destinationResult
             self.inventoryTableConfigurationResult = inventoryTableConfigurationResult
             self.journalTableConfigurationResult = journalTableConfigurationResult
@@ -6810,7 +6970,14 @@ extension S3ClientTypes {
         case s3LifecycleexpirationDelete
         case s3LifecycleexpirationDeletemarkercreated
         case s3Lifecycletransition
+        case s3Multipartupload
+        case s3MultipartuploadAborted
+        case s3MultipartuploadPartcopied
+        case s3MultipartuploadPartuploaded
         case s3ObjectaclPut
+        case s3Objectannotation
+        case s3ObjectannotationDelete
+        case s3ObjectannotationPut
         case s3Objectcreated
         case s3ObjectcreatedCompletemultipartupload
         case s3ObjectcreatedCopy
@@ -6823,6 +6990,7 @@ extension S3ClientTypes {
         case s3ObjectrestoreCompleted
         case s3ObjectrestoreDelete
         case s3ObjectrestorePost
+        case s3ObjectretentionPut
         case s3Objecttagging
         case s3ObjecttaggingDelete
         case s3ObjecttaggingPut
@@ -6841,7 +7009,14 @@ extension S3ClientTypes {
                 .s3LifecycleexpirationDelete,
                 .s3LifecycleexpirationDeletemarkercreated,
                 .s3Lifecycletransition,
+                .s3Multipartupload,
+                .s3MultipartuploadAborted,
+                .s3MultipartuploadPartcopied,
+                .s3MultipartuploadPartuploaded,
                 .s3ObjectaclPut,
+                .s3Objectannotation,
+                .s3ObjectannotationDelete,
+                .s3ObjectannotationPut,
                 .s3Objectcreated,
                 .s3ObjectcreatedCompletemultipartupload,
                 .s3ObjectcreatedCopy,
@@ -6854,6 +7029,7 @@ extension S3ClientTypes {
                 .s3ObjectrestoreCompleted,
                 .s3ObjectrestoreDelete,
                 .s3ObjectrestorePost,
+                .s3ObjectretentionPut,
                 .s3Objecttagging,
                 .s3ObjecttaggingDelete,
                 .s3ObjecttaggingPut,
@@ -6878,7 +7054,14 @@ extension S3ClientTypes {
             case .s3LifecycleexpirationDelete: return "s3:LifecycleExpiration:Delete"
             case .s3LifecycleexpirationDeletemarkercreated: return "s3:LifecycleExpiration:DeleteMarkerCreated"
             case .s3Lifecycletransition: return "s3:LifecycleTransition"
+            case .s3Multipartupload: return "s3:MultipartUpload:*"
+            case .s3MultipartuploadAborted: return "s3:MultipartUpload:Aborted"
+            case .s3MultipartuploadPartcopied: return "s3:MultipartUpload:PartCopied"
+            case .s3MultipartuploadPartuploaded: return "s3:MultipartUpload:PartUploaded"
             case .s3ObjectaclPut: return "s3:ObjectAcl:Put"
+            case .s3Objectannotation: return "s3:ObjectAnnotation:*"
+            case .s3ObjectannotationDelete: return "s3:ObjectAnnotation:Delete"
+            case .s3ObjectannotationPut: return "s3:ObjectAnnotation:Put"
             case .s3Objectcreated: return "s3:ObjectCreated:*"
             case .s3ObjectcreatedCompletemultipartupload: return "s3:ObjectCreated:CompleteMultipartUpload"
             case .s3ObjectcreatedCopy: return "s3:ObjectCreated:Copy"
@@ -6891,6 +7074,7 @@ extension S3ClientTypes {
             case .s3ObjectrestoreCompleted: return "s3:ObjectRestore:Completed"
             case .s3ObjectrestoreDelete: return "s3:ObjectRestore:Delete"
             case .s3ObjectrestorePost: return "s3:ObjectRestore:Post"
+            case .s3ObjectretentionPut: return "s3:ObjectRetention:Put"
             case .s3Objecttagging: return "s3:ObjectTagging:*"
             case .s3ObjecttaggingDelete: return "s3:ObjectTagging:Delete"
             case .s3ObjecttaggingPut: return "s3:ObjectTagging:Put"
@@ -7270,7 +7454,7 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
-    /// Specifies whether Amazon S3 replicates delete markers. If you specify a Filter in your replication configuration, you must also include a DeleteMarkerReplication element. If your Filter includes a Tag element, the DeleteMarkerReplicationStatus must be set to Disabled, because Amazon S3 does not support replicating delete markers for tag-based rules. For an example configuration, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-config-min-rule-config). For more information about delete marker replication, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/delete-marker-replication.html). If you are using an earlier version of the replication configuration, Amazon S3 handles replication of delete markers differently. For more information, see [Backward Compatibility](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-backward-compat-considerations).
+    /// Specifies whether Amazon S3 replicates delete markers. If you specify a Filter in your replication configuration, you must also include a DeleteMarkerReplication element. If your Filter includes a Tag element, including within a Not or Or element, the DeleteMarkerReplicationStatus must be set to Disabled, because Amazon S3 does not support replicating delete markers for tag-based rules. For an example configuration, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-config-min-rule-config). For more information about delete marker replication, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/delete-marker-replication.html). If you are using an earlier version of the replication configuration, Amazon S3 handles replication of delete markers differently. For more information, see [Backward Compatibility](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-backward-compat-considerations).
     public struct DeleteMarkerReplication: Swift.Sendable {
         /// Indicates whether to replicate delete markers. Indicates whether to replicate delete markers.
         public var status: S3ClientTypes.DeleteMarkerReplicationStatus?
@@ -7285,15 +7469,64 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
+    public enum UseSourceMultiRegionKeyStatus: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case disabled
+        case enabled
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [UseSourceMultiRegionKeyStatus] {
+            return [
+                .disabled,
+                .enabled
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .disabled: return "Disabled"
+            case .enabled: return "Enabled"
+            case let .sdkUnknown(s): return s
+            }
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    /// A container for configuring the use of the related multi-Region KMS key in the destination Amazon Web Services Region for replication.
+    public struct UseSourceMultiRegionKey: Swift.Sendable {
+        /// Specifies whether Amazon S3 uses the related multi-Region KMS key in the destination Amazon Web Services Region to encrypt the replica.
+        /// This member is required.
+        public var status: S3ClientTypes.UseSourceMultiRegionKeyStatus?
+
+        public init(
+            status: S3ClientTypes.UseSourceMultiRegionKeyStatus? = nil
+        ) {
+            self.status = status
+        }
+    }
+}
+
+extension S3ClientTypes {
+
     /// Specifies encryption-related information for an Amazon S3 bucket that is a destination for replicated objects. If you're specifying a customer managed KMS key, we recommend using a fully qualified KMS key ARN. If you use a KMS key alias instead, then KMS resolves the key within the requester’s account. This behavior can result in data that's encrypted with a KMS key that belongs to the requester, and not the bucket owner.
     public struct EncryptionConfiguration: Swift.Sendable {
         /// Specifies the ID (Key ARN or Alias ARN) of the customer managed Amazon Web Services KMS key stored in Amazon Web Services Key Management Service (KMS) for the destination bucket. Amazon S3 uses this key to encrypt replica objects. Amazon S3 only supports symmetric encryption KMS keys. For more information, see [Asymmetric keys in Amazon Web Services KMS](https://docs.aws.amazon.com/kms/latest/developerguide/symmetric-asymmetric.html) in the Amazon Web Services Key Management Service Developer Guide.
         public var replicaKmsKeyID: Swift.String?
+        /// Specifies whether Amazon S3 uses the related multi-Region KMS key in the destination Amazon Web Services Region to encrypt the replica.
+        public var useSourceMultiRegionKey: S3ClientTypes.UseSourceMultiRegionKey?
 
         public init(
-            replicaKmsKeyID: Swift.String? = nil
+            replicaKmsKeyID: Swift.String? = nil,
+            useSourceMultiRegionKey: S3ClientTypes.UseSourceMultiRegionKey? = nil
         ) {
             self.replicaKmsKeyID = replicaKmsKeyID
+            self.useSourceMultiRegionKey = useSourceMultiRegionKey
         }
     }
 }
@@ -7499,21 +7732,67 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
+    /// A container for specifying one or more prefix or tag filters.
+    public struct ReplicationRuleOrOperator: Swift.Sendable {
+        /// An array of object key name prefixes.
+        public var prefixes: [Swift.String]?
+        /// An array of tags containing key and value pairs.
+        public var tags: [S3ClientTypes.Tag]?
+
+        public init(
+            prefixes: [Swift.String]? = nil,
+            tags: [S3ClientTypes.Tag]? = nil
+        ) {
+            self.prefixes = prefixes
+            self.tags = tags
+        }
+    }
+}
+
+extension S3ClientTypes {
+
+    /// A container for specifying a filter that excludes matching objects from the replication rule. Specify exactly one Prefix, Tag, or Or child element.
+    public struct ReplicationRuleNotOperator: Swift.Sendable {
+        /// A container for specifying prefixes and tags. An object is excluded from the replication rule if it matches any of the specified filters.
+        public var or: S3ClientTypes.ReplicationRuleOrOperator?
+        /// An object key name prefix that identifies objects to exclude from the replication rule.
+        public var `prefix`: Swift.String?
+        /// A tag key and value that identify objects to exclude from the replication rule.
+        public var tag: S3ClientTypes.Tag?
+
+        public init(
+            or: S3ClientTypes.ReplicationRuleOrOperator? = nil,
+            `prefix`: Swift.String? = nil,
+            tag: S3ClientTypes.Tag? = nil
+        ) {
+            self.or = or
+            self.`prefix` = `prefix`
+            self.tag = tag
+        }
+    }
+}
+
+extension S3ClientTypes {
+
     /// A container for specifying rule filters. The filters determine the subset of objects to which the rule applies. This element is required only if you specify more than one filter. For example:
     ///
     /// * If you specify both a Prefix and a Tag filter, wrap these filters in an And tag.
     ///
     /// * If you specify a filter based on multiple tags, wrap the Tag elements in an And tag.
     public struct ReplicationRuleAndOperator: Swift.Sendable {
+        /// A container for specifying filters that exclude matching objects from the replication rule.
+        public var not: S3ClientTypes.ReplicationRuleNotOperator?
         /// An object key name prefix that identifies the subset of objects to which the rule applies.
         public var `prefix`: Swift.String?
         /// An array of tags containing key and value pairs.
         public var tags: [S3ClientTypes.Tag]?
 
         public init(
+            not: S3ClientTypes.ReplicationRuleNotOperator? = nil,
             `prefix`: Swift.String? = nil,
             tags: [S3ClientTypes.Tag]? = nil
         ) {
+            self.not = not
             self.`prefix` = `prefix`
             self.tags = tags
         }
@@ -7522,7 +7801,7 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
-    /// A filter that identifies the subset of objects to which the replication rule applies. A Filter must specify exactly one Prefix, Tag, or an And child element.
+    /// A filter that identifies the subset of objects to which the replication rule applies. A Filter must specify exactly one Prefix, Tag, And, or Not child element.
     public struct ReplicationRuleFilter: Swift.Sendable {
         /// A container for specifying rule filters. The filters determine the subset of objects to which the rule applies. This element is required only if you specify more than one filter. For example:
         ///
@@ -7530,6 +7809,8 @@ extension S3ClientTypes {
         ///
         /// * If you specify a filter based on multiple tags, wrap the Tag elements in an And tag.
         public var and: S3ClientTypes.ReplicationRuleAndOperator?
+        /// A container for specifying filters that exclude matching objects from the replication rule.
+        public var not: S3ClientTypes.ReplicationRuleNotOperator?
         /// An object key name prefix that identifies the subset of objects to which the rule applies. Replacement must be made for object keys containing special characters (such as carriage returns) when using XML requests. For more information, see [ XML related object key constraints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html#object-key-xml-related-constraints).
         public var `prefix`: Swift.String?
         /// A container for specifying a tag key and value. The rule applies only to objects that have the tag in their tag set.
@@ -7537,10 +7818,12 @@ extension S3ClientTypes {
 
         public init(
             and: S3ClientTypes.ReplicationRuleAndOperator? = nil,
+            not: S3ClientTypes.ReplicationRuleNotOperator? = nil,
             `prefix`: Swift.String? = nil,
             tag: S3ClientTypes.Tag? = nil
         ) {
             self.and = and
+            self.not = not
             self.`prefix` = `prefix`
             self.tag = tag
         }
@@ -7689,14 +7972,14 @@ extension S3ClientTypes {
 
     /// Specifies which Amazon S3 objects to replicate and where to store the replicas.
     public struct ReplicationRule: Swift.Sendable {
-        /// Specifies whether Amazon S3 replicates delete markers. If you specify a Filter in your replication configuration, you must also include a DeleteMarkerReplication element. If your Filter includes a Tag element, the DeleteMarkerReplicationStatus must be set to Disabled, because Amazon S3 does not support replicating delete markers for tag-based rules. For an example configuration, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-config-min-rule-config). For more information about delete marker replication, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/delete-marker-replication.html). If you are using an earlier version of the replication configuration, Amazon S3 handles replication of delete markers differently. For more information, see [Backward Compatibility](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-backward-compat-considerations).
+        /// Specifies whether Amazon S3 replicates delete markers. If you specify a Filter in your replication configuration, you must also include a DeleteMarkerReplication element. If your Filter includes a Tag element, including within a Not or Or element, the DeleteMarkerReplicationStatus must be set to Disabled, because Amazon S3 does not support replicating delete markers for tag-based rules. For an example configuration, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-config-min-rule-config). For more information about delete marker replication, see [Basic Rule Configuration](https://docs.aws.amazon.com/AmazonS3/latest/dev/delete-marker-replication.html). If you are using an earlier version of the replication configuration, Amazon S3 handles replication of delete markers differently. For more information, see [Backward Compatibility](https://docs.aws.amazon.com/AmazonS3/latest/dev/replication-add-config.html#replication-backward-compat-considerations).
         public var deleteMarkerReplication: S3ClientTypes.DeleteMarkerReplication?
         /// A container for information about the replication destination and its configurations including enabling the S3 Replication Time Control (S3 RTC).
         /// This member is required.
         public var destination: S3ClientTypes.Destination?
         /// Optional configuration to replicate existing source bucket objects. This parameter is no longer supported. To replicate existing objects, see [Replicating existing objects with S3 Batch Replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-batch-replication-batch.html) in the Amazon S3 User Guide.
         public var existingObjectReplication: S3ClientTypes.ExistingObjectReplication?
-        /// A filter that identifies the subset of objects to which the replication rule applies. A Filter must specify exactly one Prefix, Tag, or an And child element.
+        /// A filter that identifies the subset of objects to which the replication rule applies. A Filter must specify exactly one Prefix, Tag, And, or Not child element.
         public var filter: S3ClientTypes.ReplicationRuleFilter?
         /// A unique identifier for the rule. The maximum value is 255 characters.
         public var id: Swift.String?
@@ -8130,7 +8413,7 @@ public struct GetBucketWebsiteOutput: Swift.Sendable {
     }
 }
 
-/// Object is archived and inaccessible until restored. If the object you are retrieving is stored in the S3 Glacier Flexible Retrieval storage class, the S3 Glacier Deep Archive storage class, the S3 Intelligent-Tiering Archive Access tier, or the S3 Intelligent-Tiering Deep Archive Access tier, before you can retrieve the object you must first restore a copy using [RestoreObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_RestoreObject.html). Otherwise, this operation returns an InvalidObjectState error. For information about restoring archived objects, see [Restoring Archived Objects](https://docs.aws.amazon.com/AmazonS3/latest/dev/restoring-objects.html) in the Amazon S3 User Guide.
+/// Object is archived and inaccessible until restored. Use GetObject to retrieve once restored. If the object you are retrieving is stored in the S3 Glacier Flexible Retrieval storage class, the S3 Glacier Deep Archive storage class, the S3 Intelligent-Tiering Archive Access tier, or the S3 Intelligent-Tiering Deep Archive Access tier, before you can retrieve the object you must first restore a copy using [RestoreObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_RestoreObject.html). Otherwise, this operation returns an InvalidObjectState error. For information about restoring archived objects, see [Restoring Archived Objects](https://docs.aws.amazon.com/AmazonS3/latest/dev/restoring-objects.html) in the Amazon S3 User Guide.
 public struct InvalidObjectState: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
 
     public struct Properties: Swift.Sendable {
@@ -8143,10 +8426,10 @@ public struct InvalidObjectState: ClientRuntime.ModeledError, AWSClientRuntime.A
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init(
         accessTier: S3ClientTypes.IntelligentTieringAccessTier? = nil,
@@ -8155,20 +8438,6 @@ public struct InvalidObjectState: ClientRuntime.ModeledError, AWSClientRuntime.A
         self.properties.accessTier = accessTier
         self.properties.storageClass = storageClass
     }
-}
-
-/// The specified key does not exist.
-public struct NoSuchKey: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
-    public static var typeName: Swift.String { "NoSuchKey" }
-    public static var fault: ClientRuntime.ErrorFault { .client }
-    public static var isRetryable: Swift.Bool { false }
-    public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
-
-    public init() { }
 }
 
 extension S3ClientTypes {
@@ -8378,7 +8647,7 @@ public struct GetObjectOutput: Swift.Sendable {
     public var bucketKeyEnabled: Swift.Bool?
     /// Specifies caching behavior along the request/reply chain.
     public var cacheControl: Swift.String?
-    /// The Base64 encoded, 32-bit CRC32 checksum of the object. This checksum is only present if the object was uploaded with the object. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+    /// The Base64 encoded, 32-bit CRC32 checksum of the object. This checksum is only present if the checksum was uploaded with the object. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
     public var checksumCRC32: Swift.String?
     /// The Base64 encoded, 32-bit CRC32C checksum of the object. This checksum is only present if the checksum was uploaded with the object. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
     public var checksumCRC32C: Swift.String?
@@ -8430,6 +8699,12 @@ public struct GetObjectOutput: Swift.Sendable {
     public var metadata: [Swift.String: Swift.String]?
     /// This is set to the number of metadata entries not returned in the headers that are prefixed with x-amz-meta-. This can happen if you create metadata using an API like SOAP that supports more flexible metadata than the REST API. For example, using SOAP, you can create metadata whose values are not legal HTTP headers. This functionality is not supported for directory buckets.
     public var missingMeta: Swift.Int?
+    /// The event hold status for this object. This header is only returned if the requester has the s3:GetObjectRetention permission. This functionality is not supported for directory buckets.
+    public var objectLockEventHold: S3ClientTypes.ObjectLockEventHold?
+    /// The event hold duration in days for this object. Only returned when the event hold is enabled. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationDays: Swift.Int?
+    /// The event hold duration in years for this object. Only returned when the event hold is enabled. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationYears: Swift.Int?
     /// Indicates whether this object has an active legal hold. This field is only returned if you have permission to view an object's legal hold status. This functionality is not supported for directory buckets.
     public var objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus?
     /// The Object Lock mode that's currently in place for this object. This functionality is not supported for directory buckets.
@@ -8490,6 +8765,9 @@ public struct GetObjectOutput: Swift.Sendable {
         lastModified: Foundation.Date? = nil,
         metadata: [Swift.String: Swift.String]? = nil,
         missingMeta: Swift.Int? = nil,
+        objectLockEventHold: S3ClientTypes.ObjectLockEventHold? = nil,
+        objectLockEventHoldDurationDays: Swift.Int? = nil,
+        objectLockEventHoldDurationYears: Swift.Int? = nil,
         objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus? = nil,
         objectLockMode: S3ClientTypes.ObjectLockMode? = nil,
         objectLockRetainUntilDate: Foundation.Date? = nil,
@@ -8534,6 +8812,9 @@ public struct GetObjectOutput: Swift.Sendable {
         self.lastModified = lastModified
         self.metadata = metadata
         self.missingMeta = missingMeta
+        self.objectLockEventHold = objectLockEventHold
+        self.objectLockEventHoldDurationDays = objectLockEventHoldDurationDays
+        self.objectLockEventHoldDurationYears = objectLockEventHoldDurationYears
         self.objectLockLegalHoldStatus = objectLockLegalHoldStatus
         self.objectLockMode = objectLockMode
         self.objectLockRetainUntilDate = objectLockRetainUntilDate
@@ -8554,7 +8835,7 @@ public struct GetObjectOutput: Swift.Sendable {
 
 extension GetObjectOutput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "GetObjectOutput(acceptRanges: \(Swift.String(describing: acceptRanges)), body: \(Swift.String(describing: body)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumType: \(Swift.String(describing: checksumType)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentLength: \(Swift.String(describing: contentLength)), contentRange: \(Swift.String(describing: contentRange)), contentType: \(Swift.String(describing: contentType)), deleteMarker: \(Swift.String(describing: deleteMarker)), eTag: \(Swift.String(describing: eTag)), expiration: \(Swift.String(describing: expiration)), expires: \(Swift.String(describing: expires)), lastModified: \(Swift.String(describing: lastModified)), metadata: \(Swift.String(describing: metadata)), missingMeta: \(Swift.String(describing: missingMeta)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), partsCount: \(Swift.String(describing: partsCount)), replicationStatus: \(Swift.String(describing: replicationStatus)), requestCharged: \(Swift.String(describing: requestCharged)), restore: \(Swift.String(describing: restore)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagCount: \(Swift.String(describing: tagCount)), versionId: \(Swift.String(describing: versionId)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "GetObjectOutput(acceptRanges: \(Swift.String(describing: acceptRanges)), body: \(Swift.String(describing: body)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumType: \(Swift.String(describing: checksumType)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentLength: \(Swift.String(describing: contentLength)), contentRange: \(Swift.String(describing: contentRange)), contentType: \(Swift.String(describing: contentType)), deleteMarker: \(Swift.String(describing: deleteMarker)), eTag: \(Swift.String(describing: eTag)), expiration: \(Swift.String(describing: expiration)), expires: \(Swift.String(describing: expires)), lastModified: \(Swift.String(describing: lastModified)), metadata: \(Swift.String(describing: metadata)), missingMeta: \(Swift.String(describing: missingMeta)), objectLockEventHold: \(Swift.String(describing: objectLockEventHold)), objectLockEventHoldDurationDays: \(Swift.String(describing: objectLockEventHoldDurationDays)), objectLockEventHoldDurationYears: \(Swift.String(describing: objectLockEventHoldDurationYears)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), partsCount: \(Swift.String(describing: partsCount)), replicationStatus: \(Swift.String(describing: replicationStatus)), requestCharged: \(Swift.String(describing: requestCharged)), restore: \(Swift.String(describing: restore)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagCount: \(Swift.String(describing: tagCount)), versionId: \(Swift.String(describing: versionId)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 public struct GetObjectAclInput: Swift.Sendable {
@@ -8602,6 +8883,141 @@ public struct GetObjectAclOutput: Swift.Sendable {
         self.grants = grants
         self.owner = owner
         self.requestCharged = requestCharged
+    }
+}
+
+/// The specified annotation does not exist on this object.
+public struct NoSuchAnnotation: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "NoSuchAnnotation" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+public struct GetObjectAnnotationInput: Swift.Sendable {
+    /// The name of the annotation to retrieve. Length Constraints: Minimum length of 1. Maximum length of 512 bytes.
+    /// This member is required.
+    public var annotationName: Swift.String?
+    /// The name of the bucket that contains the object.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// Set to ENABLED to validate the checksum of the annotation payload on retrieval.
+    public var checksumMode: S3ClientTypes.ChecksumMode?
+    /// The account ID of the expected bucket owner. If the bucket is owned by a different account, the request fails with an HTTP 403 (Access Denied) error.
+    public var expectedBucketOwner: Swift.String?
+    /// The object key.
+    /// This member is required.
+    public var key: Swift.String?
+    /// Confirms that the requester knows that they will be charged for the request. Bucket owners need not specify this parameter in their requests. If either the source or destination S3 bucket has Requester Pays enabled, the requester will pay for the corresponding charges. For information about downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets](https://docs.aws.amazon.com/AmazonS3/latest/dev/ObjectsinRequesterPaysBuckets.html) in the Amazon S3 User Guide. This functionality is not supported for directory buckets.
+    public var requestPayer: S3ClientTypes.RequestPayer?
+    /// The version ID of the object.
+    public var versionId: Swift.String?
+
+    public init(
+        annotationName: Swift.String? = nil,
+        bucket: Swift.String? = nil,
+        checksumMode: S3ClientTypes.ChecksumMode? = nil,
+        expectedBucketOwner: Swift.String? = nil,
+        key: Swift.String? = nil,
+        requestPayer: S3ClientTypes.RequestPayer? = nil,
+        versionId: Swift.String? = nil
+    ) {
+        self.annotationName = annotationName
+        self.bucket = bucket
+        self.checksumMode = checksumMode
+        self.expectedBucketOwner = expectedBucketOwner
+        self.key = key
+        self.requestPayer = requestPayer
+        self.versionId = versionId
+    }
+}
+
+public struct GetObjectAnnotationOutput: Swift.Sendable {
+    /// The annotation payload.
+    public var annotationPayload: Smithy.ByteStream?
+    /// The CRC32 checksum of the annotation payload.
+    public var checksumCRC32: Swift.String?
+    /// The CRC32C checksum of the annotation payload.
+    public var checksumCRC32C: Swift.String?
+    /// The CRC64NVME checksum of the annotation payload.
+    public var checksumCRC64NVME: Swift.String?
+    /// The MD5 checksum of the annotation payload.
+    public var checksumMD5: Swift.String?
+    /// The SHA1 checksum of the annotation payload.
+    public var checksumSHA1: Swift.String?
+    /// The SHA256 checksum of the annotation payload.
+    public var checksumSHA256: Swift.String?
+    /// The SHA512 checksum of the annotation payload.
+    public var checksumSHA512: Swift.String?
+    /// The type of checksum used.
+    public var checksumType: S3ClientTypes.ChecksumType?
+    /// The XXHASH128 checksum of the annotation payload.
+    public var checksumXXHASH128: Swift.String?
+    /// The XXHASH3 checksum of the annotation payload.
+    public var checksumXXHASH3: Swift.String?
+    /// The XXHASH64 checksum of the annotation payload.
+    public var checksumXXHASH64: Swift.String?
+    /// The size of the annotation payload, in bytes.
+    public var contentLength: Swift.Int?
+    /// The entity tag of the annotation.
+    public var eTag: Swift.String?
+    /// The date and time the annotation was last modified.
+    public var lastModified: Foundation.Date?
+    /// The version ID of the object that the annotation is attached to.
+    public var objectVersionId: Swift.String?
+    /// The replication status of the annotation. Possible values include PENDING, COMPLETED, FAILED, and REPLICA.
+    public var replicationStatus: S3ClientTypes.ReplicationStatus?
+    /// If present, indicates that the requester was successfully charged for the request. For more information, see [Using Requester Pays buckets for storage transfers and usage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html) in the Amazon Simple Storage Service user guide. This functionality is not supported for directory buckets.
+    public var requestCharged: S3ClientTypes.RequestCharged?
+    /// The server-side encryption algorithm used.
+    public var serverSideEncryption: S3ClientTypes.ServerSideEncryption?
+
+    public init(
+        annotationPayload: Smithy.ByteStream? = Smithy.ByteStream.data(Foundation.Data(base64Encoded: "")),
+        checksumCRC32: Swift.String? = nil,
+        checksumCRC32C: Swift.String? = nil,
+        checksumCRC64NVME: Swift.String? = nil,
+        checksumMD5: Swift.String? = nil,
+        checksumSHA1: Swift.String? = nil,
+        checksumSHA256: Swift.String? = nil,
+        checksumSHA512: Swift.String? = nil,
+        checksumType: S3ClientTypes.ChecksumType? = nil,
+        checksumXXHASH128: Swift.String? = nil,
+        checksumXXHASH3: Swift.String? = nil,
+        checksumXXHASH64: Swift.String? = nil,
+        contentLength: Swift.Int? = nil,
+        eTag: Swift.String? = nil,
+        lastModified: Foundation.Date? = nil,
+        objectVersionId: Swift.String? = nil,
+        replicationStatus: S3ClientTypes.ReplicationStatus? = nil,
+        requestCharged: S3ClientTypes.RequestCharged? = nil,
+        serverSideEncryption: S3ClientTypes.ServerSideEncryption? = nil
+    ) {
+        self.annotationPayload = annotationPayload
+        self.checksumCRC32 = checksumCRC32
+        self.checksumCRC32C = checksumCRC32C
+        self.checksumCRC64NVME = checksumCRC64NVME
+        self.checksumMD5 = checksumMD5
+        self.checksumSHA1 = checksumSHA1
+        self.checksumSHA256 = checksumSHA256
+        self.checksumSHA512 = checksumSHA512
+        self.checksumType = checksumType
+        self.checksumXXHASH128 = checksumXXHASH128
+        self.checksumXXHASH3 = checksumXXHASH3
+        self.checksumXXHASH64 = checksumXXHASH64
+        self.contentLength = contentLength
+        self.eTag = eTag
+        self.lastModified = lastModified
+        self.objectVersionId = objectVersionId
+        self.replicationStatus = replicationStatus
+        self.requestCharged = requestCharged
+        self.serverSideEncryption = serverSideEncryption
     }
 }
 
@@ -8997,6 +9413,25 @@ extension S3ClientTypes {
 
 extension S3ClientTypes {
 
+    /// Contains the event hold duration configuration, specified in either days or years.
+    public struct EventHoldDuration: Swift.Sendable {
+        /// The number of days for the event hold duration. The minimum value is 1 and the maximum value is 36,500.
+        public var days: Swift.Int?
+        /// The number of years for the event hold duration. The minimum value is 1 and the maximum value is 100.
+        public var years: Swift.Int?
+
+        public init(
+            days: Swift.Int? = nil,
+            years: Swift.Int? = nil
+        ) {
+            self.days = days
+            self.years = years
+        }
+    }
+}
+
+extension S3ClientTypes {
+
     public enum ObjectLockRetentionMode: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
         case compliance
         case governance
@@ -9034,6 +9469,8 @@ extension S3ClientTypes {
     public struct DefaultRetention: Swift.Sendable {
         /// The number of days that you want to specify for the default retention period. Must be used with Mode.
         public var days: Swift.Int?
+        /// The default event hold duration to be applied to new objects placed in the specified bucket. When configured, new objects will automatically have an event hold enabled with this duration.
+        public var defaultEventHold: S3ClientTypes.EventHoldDuration?
         /// The default Object Lock retention mode you want to apply to new objects placed in the specified bucket. Must be used with either Days or Years.
         public var mode: S3ClientTypes.ObjectLockRetentionMode?
         /// The number of years that you want to specify for the default retention period. Must be used with Mode.
@@ -9041,10 +9478,12 @@ extension S3ClientTypes {
 
         public init(
             days: Swift.Int? = nil,
+            defaultEventHold: S3ClientTypes.EventHoldDuration? = nil,
             mode: S3ClientTypes.ObjectLockRetentionMode? = nil,
             years: Swift.Int? = nil
         ) {
             self.days = days
+            self.defaultEventHold = defaultEventHold
             self.mode = mode
             self.years = years
         }
@@ -9055,7 +9494,14 @@ extension S3ClientTypes {
 
     /// The container element for an Object Lock rule.
     public struct ObjectLockRule: Swift.Sendable {
-        /// The default Object Lock retention mode and period that you want to apply to new objects placed in the specified bucket. Bucket settings require both a mode and a period. The period can be either Days or Years but you must select one. You cannot specify Days and Years at the same time.
+        /// The default Object Lock retention settings for new objects in this bucket. You can specify:
+        ///
+        /// * A default retention period, by using Days or Years.
+        ///
+        /// * A default event hold duration, by using DefaultEventHold. This setting also uses days or years.
+        ///
+        ///
+        /// You can set one or both. You cannot use days and years in the same setting.
         public var defaultRetention: S3ClientTypes.DefaultRetention?
 
         public init(
@@ -9129,15 +9575,23 @@ extension S3ClientTypes {
 
     /// A Retention configuration for an object.
     public struct ObjectLockRetention: Swift.Sendable {
+        /// The event hold status for the object. Set to ON to enable an event hold or OFF to disable it.
+        public var eventHold: S3ClientTypes.ObjectLockEventHold?
+        /// The event hold duration for the object. Specifies how long the object remains protected after the event hold is released.
+        public var eventHoldDuration: S3ClientTypes.EventHoldDuration?
         /// Indicates the Retention mode for the specified object.
         public var mode: S3ClientTypes.ObjectLockRetentionMode?
         /// The date on which this Object Lock Retention will expire.
         public var retainUntilDate: Foundation.Date?
 
         public init(
+            eventHold: S3ClientTypes.ObjectLockEventHold? = nil,
+            eventHoldDuration: S3ClientTypes.EventHoldDuration? = nil,
             mode: S3ClientTypes.ObjectLockRetentionMode? = nil,
             retainUntilDate: Foundation.Date? = nil
         ) {
+            self.eventHold = eventHold
+            self.eventHoldDuration = eventHoldDuration
             self.mode = mode
             self.retainUntilDate = retainUntilDate
         }
@@ -9240,6 +9694,196 @@ public struct GetObjectTorrentOutput: Swift.Sendable {
     }
 }
 
+/// The specified multipart upload part does not exist. Either the part has not been uploaded, or the part number exceeds the number of parts in the completed object.
+public struct NoSuchPart: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "NoSuchPart" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+public struct GetPartInput: Swift.Sendable {
+    /// The name of the bucket containing the part to retrieve.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// To retrieve the checksum, this mode must be enabled.
+    public var checksumMode: S3ClientTypes.ChecksumMode?
+    /// The account ID of the expected bucket owner. If the account ID that you provide does not match the actual owner of the bucket, the request fails with the HTTP status code 403 Forbidden (access denied).
+    public var expectedBucketOwner: Swift.String?
+    /// Object key for which the multipart upload was initiated.
+    /// This member is required.
+    public var key: Swift.String?
+    /// Part number of the part to retrieve. This is a positive integer between 1 and 10,000.
+    /// This member is required.
+    public var partNumber: Swift.Int?
+    /// Downloads the specified byte range of a part. For more information about the HTTP Range header, see [https://www.rfc-editor.org/rfc/rfc9110.html#name-range](https://www.rfc-editor.org/rfc/rfc9110.html#name-range). Amazon S3 doesn't support retrieving multiple ranges of data per GetPart request.
+    public var range: Swift.String?
+    /// Confirms that the requester knows that they will be charged for the request. Bucket owners need not specify this parameter in their requests. If either the source or destination S3 bucket has Requester Pays enabled, the requester will pay for the corresponding charges. For information about downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets](https://docs.aws.amazon.com/AmazonS3/latest/dev/ObjectsinRequesterPaysBuckets.html) in the Amazon S3 User Guide. This functionality is not supported for directory buckets.
+    public var requestPayer: S3ClientTypes.RequestPayer?
+    /// Upload ID identifying the multipart upload to retrieve the specified part from.
+    /// This member is required.
+    public var uploadId: Swift.String?
+
+    public init(
+        bucket: Swift.String? = nil,
+        checksumMode: S3ClientTypes.ChecksumMode? = nil,
+        expectedBucketOwner: Swift.String? = nil,
+        key: Swift.String? = nil,
+        partNumber: Swift.Int? = nil,
+        range: Swift.String? = nil,
+        requestPayer: S3ClientTypes.RequestPayer? = nil,
+        uploadId: Swift.String? = nil
+    ) {
+        self.bucket = bucket
+        self.checksumMode = checksumMode
+        self.expectedBucketOwner = expectedBucketOwner
+        self.key = key
+        self.partNumber = partNumber
+        self.range = range
+        self.requestPayer = requestPayer
+        self.uploadId = uploadId
+    }
+}
+
+extension S3ClientTypes {
+
+    public enum MultipartUploadStatus: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case completed
+        case inProgress
+        case sdkUnknown(Swift.String)
+
+        public static var allCases: [MultipartUploadStatus] {
+            return [
+                .completed,
+                .inProgress
+            ]
+        }
+
+        public init?(rawValue: Swift.String) {
+            let value = Self.allCases.first(where: { $0.rawValue == rawValue })
+            self = value ?? Self.sdkUnknown(rawValue)
+        }
+
+        public var rawValue: Swift.String {
+            switch self {
+            case .completed: return "COMPLETED"
+            case .inProgress: return "IN_PROGRESS"
+            case let .sdkUnknown(s): return s
+            }
+        }
+    }
+}
+
+public struct GetPartOutput: Swift.Sendable {
+    /// Indicates that a range of bytes was specified in the request.
+    public var acceptRanges: Swift.String?
+    /// Part data.
+    public var body: Smithy.ByteStream?
+    /// Indicates whether the multipart upload uses an S3 Bucket Key for server-side encryption with Key Management Service (KMS) keys (SSE-KMS).
+    public var bucketKeyEnabled: Swift.Bool?
+    /// The Base64 encoded, 32-bit CRC32 checksum of the part. This checksum is only present if the checksum was uploaded with the object. For more information, see [Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+    public var checksumCRC32: Swift.String?
+    /// The Base64 encoded, 32-bit CRC32C checksum of the part. This checksum is only present if the checksum was uploaded with the object. For more information, see [Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+    public var checksumCRC32C: Swift.String?
+    /// The Base64 encoded, 64-bit CRC64NVME checksum of the part. For more information, see [Checking object integrity in the Amazon S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html).
+    public var checksumCRC64NVME: Swift.String?
+    /// The Base64 encoded, 128-bit MD5 digest of the part. For more information, see [Checking object integrity in the Amazon S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html).
+    public var checksumMD5: Swift.String?
+    /// The Base64 encoded, 160-bit SHA1 digest of the part. This checksum is only present if the checksum was uploaded with the object. For more information, see [Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+    public var checksumSHA1: Swift.String?
+    /// The Base64 encoded, 256-bit SHA256 digest of the part. This checksum is only present if the checksum was uploaded with the object. For more information, see [Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+    public var checksumSHA256: Swift.String?
+    /// The Base64 encoded, 512-bit SHA512 digest of the part. For more information, see [Checking object integrity in the Amazon S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html).
+    public var checksumSHA512: Swift.String?
+    /// The Base64 encoded, 128-bit XXHASH128 checksum of the part. For more information, see [Checking object integrity in the Amazon S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html).
+    public var checksumXXHASH128: Swift.String?
+    /// The Base64 encoded, 64-bit XXHASH3 checksum of the part. For more information, see [Checking object integrity in the Amazon S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html).
+    public var checksumXXHASH3: Swift.String?
+    /// The Base64 encoded, 64-bit XXHASH64 checksum of the part. For more information, see [Checking object integrity in the Amazon S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html).
+    public var checksumXXHASH64: Swift.String?
+    /// The size of the retrieved part in bytes.
+    public var contentLength: Swift.Int?
+    /// The portion of the part that was returned in the response.
+    public var contentRange: Swift.String?
+    /// The entity tag of the part.
+    public var eTag: Swift.String?
+    /// The status of the multipart upload. Possible values are:
+    ///
+    /// * IN_PROGRESS - CompleteMultipartUpload has not been called. The part data exists, and can be overwritten by a subsequent UploadPart call with the same part number.
+    ///
+    /// * COMPLETED - CompleteMultipartUpload has been called. The part data is immutable, and the full object exists.
+    public var multipartUploadStatus: S3ClientTypes.MultipartUploadStatus?
+    /// If present, indicates that the requester was successfully charged for the request. For more information, see [Using Requester Pays buckets for storage transfers and usage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html) in the Amazon Simple Storage Service user guide. This functionality is not supported for directory buckets.
+    public var requestCharged: S3ClientTypes.RequestCharged?
+    /// The server-side encryption algorithm used when storing this multipart upload in Amazon S3.
+    public var serverSideEncryption: S3ClientTypes.ServerSideEncryption?
+    /// If present, indicates the ID of the KMS key that was used for object encryption.
+    public var ssekmsKeyId: Swift.String?
+    /// Provides storage class information about where this part is stored. For in-progress multipart uploads, this header can return any of the valid values listed for this header. For completed multipart uploads, GetPart doesn't support the GLACIER, DEEP_ARCHIVE, or objects in the Archive Access tier or Deep Archive Access tier of the INTELLIGENT_TIERING storage classes.
+    public var storageClass: S3ClientTypes.StorageClass?
+    /// Version ID of the object.
+    public var versionId: Swift.String?
+
+    public init(
+        acceptRanges: Swift.String? = nil,
+        body: Smithy.ByteStream? = Smithy.ByteStream.data(Foundation.Data(base64Encoded: "")),
+        bucketKeyEnabled: Swift.Bool? = nil,
+        checksumCRC32: Swift.String? = nil,
+        checksumCRC32C: Swift.String? = nil,
+        checksumCRC64NVME: Swift.String? = nil,
+        checksumMD5: Swift.String? = nil,
+        checksumSHA1: Swift.String? = nil,
+        checksumSHA256: Swift.String? = nil,
+        checksumSHA512: Swift.String? = nil,
+        checksumXXHASH128: Swift.String? = nil,
+        checksumXXHASH3: Swift.String? = nil,
+        checksumXXHASH64: Swift.String? = nil,
+        contentLength: Swift.Int? = nil,
+        contentRange: Swift.String? = nil,
+        eTag: Swift.String? = nil,
+        multipartUploadStatus: S3ClientTypes.MultipartUploadStatus? = nil,
+        requestCharged: S3ClientTypes.RequestCharged? = nil,
+        serverSideEncryption: S3ClientTypes.ServerSideEncryption? = nil,
+        ssekmsKeyId: Swift.String? = nil,
+        storageClass: S3ClientTypes.StorageClass? = nil,
+        versionId: Swift.String? = nil
+    ) {
+        self.acceptRanges = acceptRanges
+        self.body = body
+        self.bucketKeyEnabled = bucketKeyEnabled
+        self.checksumCRC32 = checksumCRC32
+        self.checksumCRC32C = checksumCRC32C
+        self.checksumCRC64NVME = checksumCRC64NVME
+        self.checksumMD5 = checksumMD5
+        self.checksumSHA1 = checksumSHA1
+        self.checksumSHA256 = checksumSHA256
+        self.checksumSHA512 = checksumSHA512
+        self.checksumXXHASH128 = checksumXXHASH128
+        self.checksumXXHASH3 = checksumXXHASH3
+        self.checksumXXHASH64 = checksumXXHASH64
+        self.contentLength = contentLength
+        self.contentRange = contentRange
+        self.eTag = eTag
+        self.multipartUploadStatus = multipartUploadStatus
+        self.requestCharged = requestCharged
+        self.serverSideEncryption = serverSideEncryption
+        self.ssekmsKeyId = ssekmsKeyId
+        self.storageClass = storageClass
+        self.versionId = versionId
+    }
+}
+
+extension GetPartOutput: Swift.CustomDebugStringConvertible {
+    public var debugDescription: Swift.String {
+        "GetPartOutput(acceptRanges: \(Swift.String(describing: acceptRanges)), body: \(Swift.String(describing: body)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentLength: \(Swift.String(describing: contentLength)), contentRange: \(Swift.String(describing: contentRange)), eTag: \(Swift.String(describing: eTag)), multipartUploadStatus: \(Swift.String(describing: multipartUploadStatus)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), storageClass: \(Swift.String(describing: storageClass)), versionId: \(Swift.String(describing: versionId)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
+}
+
 public struct GetPublicAccessBlockInput: Swift.Sendable {
     /// The name of the Amazon S3 bucket whose PublicAccessBlock configuration you want to retrieve.
     /// This member is required.
@@ -9309,10 +9953,10 @@ public struct NotFound: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3Servic
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -9572,6 +10216,12 @@ public struct HeadObjectOutput: Swift.Sendable {
     public var metadata: [Swift.String: Swift.String]?
     /// This is set to the number of metadata entries not returned in x-amz-meta headers. This can happen if you create metadata using an API like SOAP that supports more flexible metadata than the REST API. For example, using SOAP, you can create metadata whose values are not legal HTTP headers. This functionality is not supported for directory buckets.
     public var missingMeta: Swift.Int?
+    /// The event hold status for this object. This header is only returned if the requester has the s3:GetObjectRetention permission. This functionality is not supported for directory buckets.
+    public var objectLockEventHold: S3ClientTypes.ObjectLockEventHold?
+    /// The event hold duration in days for this object. Only returned when the event hold is enabled. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationDays: Swift.Int?
+    /// The event hold duration in years for this object. Only returned when the event hold is enabled. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationYears: Swift.Int?
     /// Specifies whether a legal hold is in effect for this object. This header is only returned if the requester has the s3:GetObjectLegalHold permission. This header is not returned if the specified version of this object has never had a legal hold applied. For more information about S3 Object Lock, see [Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/dev/object-lock.html). This functionality is not supported for directory buckets.
     public var objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus?
     /// The Object Lock mode, if any, that's in effect for this object. This header is only returned if the requester has the s3:GetObjectRetention permission. For more information about S3 Object Lock, see [Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/dev/object-lock.html). This functionality is not supported for directory buckets.
@@ -9641,6 +10291,9 @@ public struct HeadObjectOutput: Swift.Sendable {
         lastModified: Foundation.Date? = nil,
         metadata: [Swift.String: Swift.String]? = nil,
         missingMeta: Swift.Int? = nil,
+        objectLockEventHold: S3ClientTypes.ObjectLockEventHold? = nil,
+        objectLockEventHoldDurationDays: Swift.Int? = nil,
+        objectLockEventHoldDurationYears: Swift.Int? = nil,
         objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus? = nil,
         objectLockMode: S3ClientTypes.ObjectLockMode? = nil,
         objectLockRetainUntilDate: Foundation.Date? = nil,
@@ -9685,6 +10338,9 @@ public struct HeadObjectOutput: Swift.Sendable {
         self.lastModified = lastModified
         self.metadata = metadata
         self.missingMeta = missingMeta
+        self.objectLockEventHold = objectLockEventHold
+        self.objectLockEventHoldDurationDays = objectLockEventHoldDurationDays
+        self.objectLockEventHoldDurationYears = objectLockEventHoldDurationYears
         self.objectLockLegalHoldStatus = objectLockLegalHoldStatus
         self.objectLockMode = objectLockMode
         self.objectLockRetainUntilDate = objectLockRetainUntilDate
@@ -9705,7 +10361,7 @@ public struct HeadObjectOutput: Swift.Sendable {
 
 extension HeadObjectOutput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "HeadObjectOutput(acceptRanges: \(Swift.String(describing: acceptRanges)), archiveStatus: \(Swift.String(describing: archiveStatus)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumType: \(Swift.String(describing: checksumType)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentLength: \(Swift.String(describing: contentLength)), contentRange: \(Swift.String(describing: contentRange)), contentType: \(Swift.String(describing: contentType)), deleteMarker: \(Swift.String(describing: deleteMarker)), eTag: \(Swift.String(describing: eTag)), expiration: \(Swift.String(describing: expiration)), expires: \(Swift.String(describing: expires)), lastModified: \(Swift.String(describing: lastModified)), metadata: \(Swift.String(describing: metadata)), missingMeta: \(Swift.String(describing: missingMeta)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), partsCount: \(Swift.String(describing: partsCount)), replicationStatus: \(Swift.String(describing: replicationStatus)), requestCharged: \(Swift.String(describing: requestCharged)), restore: \(Swift.String(describing: restore)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagCount: \(Swift.String(describing: tagCount)), versionId: \(Swift.String(describing: versionId)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "HeadObjectOutput(acceptRanges: \(Swift.String(describing: acceptRanges)), archiveStatus: \(Swift.String(describing: archiveStatus)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumType: \(Swift.String(describing: checksumType)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentLength: \(Swift.String(describing: contentLength)), contentRange: \(Swift.String(describing: contentRange)), contentType: \(Swift.String(describing: contentType)), deleteMarker: \(Swift.String(describing: deleteMarker)), eTag: \(Swift.String(describing: eTag)), expiration: \(Swift.String(describing: expiration)), expires: \(Swift.String(describing: expires)), lastModified: \(Swift.String(describing: lastModified)), metadata: \(Swift.String(describing: metadata)), missingMeta: \(Swift.String(describing: missingMeta)), objectLockEventHold: \(Swift.String(describing: objectLockEventHold)), objectLockEventHoldDurationDays: \(Swift.String(describing: objectLockEventHoldDurationDays)), objectLockEventHoldDurationYears: \(Swift.String(describing: objectLockEventHoldDurationYears)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), partsCount: \(Swift.String(describing: partsCount)), replicationStatus: \(Swift.String(describing: replicationStatus)), requestCharged: \(Swift.String(describing: requestCharged)), restore: \(Swift.String(describing: restore)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagCount: \(Swift.String(describing: tagCount)), versionId: \(Swift.String(describing: versionId)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 public struct ListBucketAnalyticsConfigurationsInput: Swift.Sendable {
@@ -10112,6 +10768,8 @@ extension S3ClientTypes {
         public var storageClass: S3ClientTypes.StorageClass?
         /// Upload ID that identifies the multipart upload.
         public var uploadId: Swift.String?
+        /// Version ID of the object. Returns the Version ID of the object for the multipart upload, if bucket versioning is enabled. This functionality is not supported for directory buckets.
+        public var versionId: Swift.String?
 
         public init(
             checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm? = nil,
@@ -10121,7 +10779,8 @@ extension S3ClientTypes {
             key: Swift.String? = nil,
             owner: S3ClientTypes.Owner? = nil,
             storageClass: S3ClientTypes.StorageClass? = nil,
-            uploadId: Swift.String? = nil
+            uploadId: Swift.String? = nil,
+            versionId: Swift.String? = nil
         ) {
             self.checksumAlgorithm = checksumAlgorithm
             self.checksumType = checksumType
@@ -10131,6 +10790,7 @@ extension S3ClientTypes {
             self.owner = owner
             self.storageClass = storageClass
             self.uploadId = uploadId
+            self.versionId = versionId
         }
     }
 }
@@ -10191,6 +10851,146 @@ public struct ListMultipartUploadsOutput: Swift.Sendable {
         self.requestCharged = requestCharged
         self.uploadIdMarker = uploadIdMarker
         self.uploads = uploads
+    }
+}
+
+/// The annotation prefix you provided is invalid.
+public struct InvalidPrefix: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "InvalidPrefix" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+public struct ListObjectAnnotationsInput: Swift.Sendable {
+    /// Filter results to annotations whose name begins with the specified prefix.
+    public var annotationPrefix: Swift.String?
+    /// The name of the bucket that contains the object.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// Continuation token returned by a previous request to retrieve the next page.
+    public var continuationToken: Swift.String?
+    /// The account ID of the expected bucket owner.
+    public var expectedBucketOwner: Swift.String?
+    /// The object key.
+    /// This member is required.
+    public var key: Swift.String?
+    /// The maximum number of annotations to return in the response. Maximum is 1,000.
+    public var maxAnnotationResults: Swift.Int?
+    /// Confirms that the requester knows that they will be charged for the request. Bucket owners need not specify this parameter in their requests. If either the source or destination S3 bucket has Requester Pays enabled, the requester will pay for the corresponding charges. For information about downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets](https://docs.aws.amazon.com/AmazonS3/latest/dev/ObjectsinRequesterPaysBuckets.html) in the Amazon S3 User Guide. This functionality is not supported for directory buckets.
+    public var requestPayer: S3ClientTypes.RequestPayer?
+    /// The version ID of the object.
+    public var versionId: Swift.String?
+
+    public init(
+        annotationPrefix: Swift.String? = nil,
+        bucket: Swift.String? = nil,
+        continuationToken: Swift.String? = nil,
+        expectedBucketOwner: Swift.String? = nil,
+        key: Swift.String? = nil,
+        maxAnnotationResults: Swift.Int? = nil,
+        requestPayer: S3ClientTypes.RequestPayer? = nil,
+        versionId: Swift.String? = nil
+    ) {
+        self.annotationPrefix = annotationPrefix
+        self.bucket = bucket
+        self.continuationToken = continuationToken
+        self.expectedBucketOwner = expectedBucketOwner
+        self.key = key
+        self.maxAnnotationResults = maxAnnotationResults
+        self.requestPayer = requestPayer
+        self.versionId = versionId
+    }
+}
+
+extension S3ClientTypes {
+
+    /// Describes a single annotation attached to an object, including its name, last modified time, size, ETag, checksum algorithm, and replication status. Returned in the response from ListObjectAnnotations.
+    public struct AnnotationEntry: Swift.Sendable {
+        /// The name of the annotation.
+        /// This member is required.
+        public var annotationName: Swift.String?
+        /// The checksum algorithm used for the annotation.
+        public var checksumAlgorithm: [S3ClientTypes.ChecksumAlgorithm]?
+        /// The entity tag of the annotation.
+        public var eTag: Swift.String?
+        /// The date and time the annotation was last modified.
+        /// This member is required.
+        public var lastModified: Foundation.Date?
+        /// The replication status of the annotation.
+        public var replicationStatus: S3ClientTypes.ReplicationStatus?
+        /// The size of the annotation payload, in bytes.
+        /// This member is required.
+        public var size: Swift.Int?
+
+        public init(
+            annotationName: Swift.String? = nil,
+            checksumAlgorithm: [S3ClientTypes.ChecksumAlgorithm]? = nil,
+            eTag: Swift.String? = nil,
+            lastModified: Foundation.Date? = nil,
+            replicationStatus: S3ClientTypes.ReplicationStatus? = nil,
+            size: Swift.Int? = nil
+        ) {
+            self.annotationName = annotationName
+            self.checksumAlgorithm = checksumAlgorithm
+            self.eTag = eTag
+            self.lastModified = lastModified
+            self.replicationStatus = replicationStatus
+            self.size = size
+        }
+    }
+}
+
+public struct ListObjectAnnotationsOutput: Swift.Sendable {
+    /// The number of annotations returned.
+    public var annotationCount: Swift.Int?
+    /// The prefix used to filter the response.
+    public var annotationPrefix: Swift.String?
+    /// The list of annotations attached to the object.
+    public var annotations: [S3ClientTypes.AnnotationEntry]?
+    /// The bucket name.
+    public var bucket: Swift.String?
+    /// The continuation token used in this request.
+    public var continuationToken: Swift.String?
+    /// The object key.
+    public var key: Swift.String?
+    /// The maximum number of annotations returned in the response.
+    public var maxAnnotationResults: Swift.Int?
+    /// The continuation token to use to retrieve the next page of results.
+    public var nextContinuationToken: Swift.String?
+    /// The version ID of the object.
+    public var objectVersionId: Swift.String?
+    /// If present, indicates that the requester was successfully charged for the request. For more information, see [Using Requester Pays buckets for storage transfers and usage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html) in the Amazon Simple Storage Service user guide. This functionality is not supported for directory buckets.
+    public var requestCharged: S3ClientTypes.RequestCharged?
+
+    public init(
+        annotationCount: Swift.Int? = nil,
+        annotationPrefix: Swift.String? = nil,
+        annotations: [S3ClientTypes.AnnotationEntry]? = nil,
+        bucket: Swift.String? = nil,
+        continuationToken: Swift.String? = nil,
+        key: Swift.String? = nil,
+        maxAnnotationResults: Swift.Int? = nil,
+        nextContinuationToken: Swift.String? = nil,
+        objectVersionId: Swift.String? = nil,
+        requestCharged: S3ClientTypes.RequestCharged? = nil
+    ) {
+        self.annotationCount = annotationCount
+        self.annotationPrefix = annotationPrefix
+        self.annotations = annotations
+        self.bucket = bucket
+        self.continuationToken = continuationToken
+        self.key = key
+        self.maxAnnotationResults = maxAnnotationResults
+        self.nextContinuationToken = nextContinuationToken
+        self.objectVersionId = objectVersionId
+        self.requestCharged = requestCharged
     }
 }
 
@@ -10286,6 +11086,8 @@ extension S3ClientTypes {
 extension S3ClientTypes {
 
     public enum ObjectStorageClass: Swift.Sendable, Swift.Equatable, Swift.RawRepresentable, Swift.CaseIterable, Swift.Hashable {
+        case awsBackupLowCostWarm
+        case awsBackupWarm
         case deepArchive
         case expressOnezone
         case fsxOntap
@@ -10303,6 +11105,8 @@ extension S3ClientTypes {
 
         public static var allCases: [ObjectStorageClass] {
             return [
+                .awsBackupLowCostWarm,
+                .awsBackupWarm,
                 .deepArchive,
                 .expressOnezone,
                 .fsxOntap,
@@ -10326,6 +11130,8 @@ extension S3ClientTypes {
 
         public var rawValue: Swift.String {
             switch self {
+            case .awsBackupLowCostWarm: return "AWS_BACKUP_LOW_COST_WARM"
+            case .awsBackupWarm: return "AWS_BACKUP_WARM"
             case .deepArchive: return "DEEP_ARCHIVE"
             case .expressOnezone: return "EXPRESS_ONEZONE"
             case .fsxOntap: return "FSX_ONTAP"
@@ -10949,6 +11755,8 @@ public struct ListPartsOutput: Swift.Sendable {
     public var storageClass: S3ClientTypes.StorageClass?
     /// Upload ID identifying the multipart upload whose parts are being listed.
     public var uploadId: Swift.String?
+    /// Version ID of the object. Returns the Version ID of the object for the listed parts, if bucket versioning is enabled. This functionality is not supported for directory buckets.
+    public var versionId: Swift.String?
 
     public init(
         abortDate: Foundation.Date? = nil,
@@ -10966,7 +11774,8 @@ public struct ListPartsOutput: Swift.Sendable {
         parts: [S3ClientTypes.Part]? = nil,
         requestCharged: S3ClientTypes.RequestCharged? = nil,
         storageClass: S3ClientTypes.StorageClass? = nil,
-        uploadId: Swift.String? = nil
+        uploadId: Swift.String? = nil,
+        versionId: Swift.String? = nil
     ) {
         self.abortDate = abortDate
         self.abortRuleId = abortRuleId
@@ -10984,6 +11793,7 @@ public struct ListPartsOutput: Swift.Sendable {
         self.requestCharged = requestCharged
         self.storageClass = storageClass
         self.uploadId = uploadId
+        self.versionId = versionId
     }
 }
 
@@ -11160,6 +11970,35 @@ public struct PutBucketCorsInput: Swift.Sendable {
         self.checksumAlgorithm = checksumAlgorithm
         self.contentMD5 = contentMD5
         self.corsConfiguration = corsConfiguration
+        self.expectedBucketOwner = expectedBucketOwner
+    }
+}
+
+public struct PutBucketDefaultStorageClassInput: Swift.Sendable {
+    /// The name of the general purpose bucket.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// Indicates the algorithm that you want Amazon S3 to use to create the checksum. For more information, see [ Checking object integrity](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html) in the Amazon S3 User Guide.
+    public var checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm?
+    /// The MD5 hash of the PutBucketDefaultStorageClass request body. For requests made using the Amazon Web Services Command Line Interface (CLI) or Amazon Web Services SDKs, this field is calculated automatically.
+    public var contentMD5: Swift.String?
+    /// The configuration that specifies the default storage class of the general purpose bucket.
+    /// This member is required.
+    public var defaultStorageClassConfiguration: S3ClientTypes.DefaultStorageClassConfiguration?
+    /// The Amazon Web Services account ID of the general purpose bucket's owner.
+    public var expectedBucketOwner: Swift.String?
+
+    public init(
+        bucket: Swift.String? = nil,
+        checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm? = nil,
+        contentMD5: Swift.String? = nil,
+        defaultStorageClassConfiguration: S3ClientTypes.DefaultStorageClassConfiguration? = nil,
+        expectedBucketOwner: Swift.String? = nil
+    ) {
+        self.bucket = bucket
+        self.checksumAlgorithm = checksumAlgorithm
+        self.contentMD5 = contentMD5
+        self.defaultStorageClassConfiguration = defaultStorageClassConfiguration
         self.expectedBucketOwner = expectedBucketOwner
     }
 }
@@ -11787,10 +12626,10 @@ public struct EncryptionTypeMismatch: ClientRuntime.ModeledError, AWSClientRunti
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -11801,10 +12640,10 @@ public struct InvalidRequest: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -11815,10 +12654,10 @@ public struct InvalidWriteOffset: ClientRuntime.ModeledError, AWSClientRuntime.A
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -11829,10 +12668,10 @@ public struct TooManyParts: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3Se
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -11947,6 +12786,12 @@ public struct PutObjectInput: Swift.Sendable {
     public var key: Swift.String?
     /// A map of metadata to store with the object in S3.
     public var metadata: [Swift.String: Swift.String]?
+    /// Specifies the event hold status to apply to this object. Set to ON to enable or OFF to disable. This functionality is not supported for directory buckets.
+    public var objectLockEventHold: S3ClientTypes.ObjectLockEventHold?
+    /// Specifies the event hold duration in days to apply to this object. You cannot specify a duration in both days and years. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationDays: Swift.Int?
+    /// Specifies the event hold duration in years to apply to this object. You cannot specify a duration in both days and years. This functionality is not supported for directory buckets.
+    public var objectLockEventHoldDurationYears: Swift.Int?
     /// Specifies whether a legal hold will be applied to this object. For more information about S3 Object Lock, see [Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/dev/object-lock.html) in the Amazon S3 User Guide. This functionality is not supported for directory buckets.
     public var objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus?
     /// The Object Lock mode that you want to apply to this object. This functionality is not supported for directory buckets.
@@ -11973,7 +12818,7 @@ public struct PutObjectInput: Swift.Sendable {
     public var ssekmsEncryptionContext: Swift.String?
     /// Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If the KMS key doesn't exist in the same account that's issuing the command, you must use the full Key ARN not the Key ID. General purpose buckets - If you specify x-amz-server-side-encryption with aws:kms or aws:kms:dsse, this header specifies the ID (Key ID, Key ARN, or Key Alias) of the KMS key to use. If you specify x-amz-server-side-encryption:aws:kms or x-amz-server-side-encryption:aws:kms:dsse, but do not provide x-amz-server-side-encryption-aws-kms-key-id, Amazon S3 uses the Amazon Web Services managed key (aws/s3) to protect the data. Directory buckets - To encrypt data using SSE-KMS, it's recommended to specify the x-amz-server-side-encryption header to aws:kms. Then, the x-amz-server-side-encryption-aws-kms-key-id header implicitly uses the bucket's default KMS customer managed key ID. If you want to explicitly set the  x-amz-server-side-encryption-aws-kms-key-id header, it must match the bucket's default customer managed key (using key ID or ARN, not alias). Your SSE-KMS configuration can only support 1 [customer managed key](https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#customer-cmk) per directory bucket's lifetime. The [Amazon Web Services managed key](https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html#aws-managed-cmk) (aws/s3) isn't supported. Incorrect key specification results in an HTTP 400 Bad Request error.
     public var ssekmsKeyId: Swift.String?
-    /// By default, Amazon S3 uses the STANDARD Storage Class to store newly created objects. The STANDARD storage class provides high durability and high availability. Depending on performance needs, you can specify a different Storage Class. For more information, see [Storage Classes](https://docs.aws.amazon.com/AmazonS3/latest/dev/storage-class-intro.html) in the Amazon S3 User Guide.
+    /// If you don't specify a storage class, Amazon S3 uses the bucket's default storage class, which is STANDARD unless you set a different default. For more information, see [Setting the default storage class for a bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html) in the Amazon S3 User Guide. A storage class that you specify on the request takes precedence over the bucket default. The STANDARD storage class provides high durability and high availability. Depending on performance needs, you can specify a different Storage Class. For more information, see [Storage Classes](https://docs.aws.amazon.com/AmazonS3/latest/dev/storage-class-intro.html) in the Amazon S3 User Guide.
     ///
     /// * Directory buckets only support EXPRESS_ONEZONE (the S3 Express One Zone storage class) in Availability Zones and ONEZONE_IA (the S3 One Zone-Infrequent Access storage class) in Dedicated Local Zones.
     ///
@@ -12019,6 +12864,9 @@ public struct PutObjectInput: Swift.Sendable {
         ifNoneMatch: Swift.String? = nil,
         key: Swift.String? = nil,
         metadata: [Swift.String: Swift.String]? = nil,
+        objectLockEventHold: S3ClientTypes.ObjectLockEventHold? = nil,
+        objectLockEventHoldDurationDays: Swift.Int? = nil,
+        objectLockEventHoldDurationYears: Swift.Int? = nil,
         objectLockLegalHoldStatus: S3ClientTypes.ObjectLockLegalHoldStatus? = nil,
         objectLockMode: S3ClientTypes.ObjectLockMode? = nil,
         objectLockRetainUntilDate: Foundation.Date? = nil,
@@ -12066,6 +12914,9 @@ public struct PutObjectInput: Swift.Sendable {
         self.ifNoneMatch = ifNoneMatch
         self.key = key
         self.metadata = metadata
+        self.objectLockEventHold = objectLockEventHold
+        self.objectLockEventHoldDurationDays = objectLockEventHoldDurationDays
+        self.objectLockEventHoldDurationYears = objectLockEventHoldDurationYears
         self.objectLockLegalHoldStatus = objectLockLegalHoldStatus
         self.objectLockMode = objectLockMode
         self.objectLockRetainUntilDate = objectLockRetainUntilDate
@@ -12085,7 +12936,7 @@ public struct PutObjectInput: Swift.Sendable {
 
 extension PutObjectInput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "PutObjectInput(acl: \(Swift.String(describing: acl)), body: \(Swift.String(describing: body)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentLength: \(Swift.String(describing: contentLength)), contentMD5: \(Swift.String(describing: contentMD5)), contentType: \(Swift.String(describing: contentType)), expectedBucketOwner: \(Swift.String(describing: expectedBucketOwner)), expires: \(Swift.String(describing: expires)), grantFullControl: \(Swift.String(describing: grantFullControl)), grantRead: \(Swift.String(describing: grantRead)), grantReadACP: \(Swift.String(describing: grantReadACP)), grantWriteACP: \(Swift.String(describing: grantWriteACP)), ifMatch: \(Swift.String(describing: ifMatch)), ifNoneMatch: \(Swift.String(describing: ifNoneMatch)), key: \(Swift.String(describing: key)), metadata: \(Swift.String(describing: metadata)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), requestPayer: \(Swift.String(describing: requestPayer)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagging: \(Swift.String(describing: tagging)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), writeOffsetBytes: \(Swift.String(describing: writeOffsetBytes)), sseCustomerKey: \"CONTENT_REDACTED\", ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "PutObjectInput(acl: \(Swift.String(describing: acl)), body: \(Swift.String(describing: body)), bucket: \(Swift.String(describing: bucket)), bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), cacheControl: \(Swift.String(describing: cacheControl)), checksumAlgorithm: \(Swift.String(describing: checksumAlgorithm)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), contentDisposition: \(Swift.String(describing: contentDisposition)), contentEncoding: \(Swift.String(describing: contentEncoding)), contentLanguage: \(Swift.String(describing: contentLanguage)), contentLength: \(Swift.String(describing: contentLength)), contentMD5: \(Swift.String(describing: contentMD5)), contentType: \(Swift.String(describing: contentType)), expectedBucketOwner: \(Swift.String(describing: expectedBucketOwner)), expires: \(Swift.String(describing: expires)), grantFullControl: \(Swift.String(describing: grantFullControl)), grantRead: \(Swift.String(describing: grantRead)), grantReadACP: \(Swift.String(describing: grantReadACP)), grantWriteACP: \(Swift.String(describing: grantWriteACP)), ifMatch: \(Swift.String(describing: ifMatch)), ifNoneMatch: \(Swift.String(describing: ifNoneMatch)), key: \(Swift.String(describing: key)), metadata: \(Swift.String(describing: metadata)), objectLockEventHold: \(Swift.String(describing: objectLockEventHold)), objectLockEventHoldDurationDays: \(Swift.String(describing: objectLockEventHoldDurationDays)), objectLockEventHoldDurationYears: \(Swift.String(describing: objectLockEventHoldDurationYears)), objectLockLegalHoldStatus: \(Swift.String(describing: objectLockLegalHoldStatus)), objectLockMode: \(Swift.String(describing: objectLockMode)), objectLockRetainUntilDate: \(Swift.String(describing: objectLockRetainUntilDate)), requestPayer: \(Swift.String(describing: requestPayer)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), storageClass: \(Swift.String(describing: storageClass)), tagging: \(Swift.String(describing: tagging)), websiteRedirectLocation: \(Swift.String(describing: websiteRedirectLocation)), writeOffsetBytes: \(Swift.String(describing: writeOffsetBytes)), sseCustomerKey: \"CONTENT_REDACTED\", ssekmsEncryptionContext: \"CONTENT_REDACTED\", ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 public struct PutObjectOutput: Swift.Sendable {
@@ -12261,6 +13112,228 @@ public struct PutObjectAclOutput: Swift.Sendable {
         requestCharged: S3ClientTypes.RequestCharged? = nil
     ) {
         self.requestCharged = requestCharged
+    }
+}
+
+/// The request would exceed the maximum number of annotations allowed per object.
+public struct AnnotationLimitExceeded: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "AnnotationLimitExceeded" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+/// The annotation name exceeds 512 bytes.
+public struct AnnotationNameTooLong: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "AnnotationNameTooLong" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+/// The annotation name you provided is invalid.
+public struct InvalidAnnotationName: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "InvalidAnnotationName" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+/// The annotation payload is not valid UTF-8 encoded text.
+public struct UnsupportedMediaType: ClientRuntime.ModeledError, AWSClientRuntime.AWSS3ServiceError, ClientRuntime.HTTPError, Swift.Error, Swift.Sendable {
+    public static var typeName: Swift.String { "UnsupportedMediaType" }
+    public static var fault: ClientRuntime.ErrorFault { .client }
+    public static var isRetryable: Swift.Bool { false }
+    public static var isThrottling: Swift.Bool { false }
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
+
+    public init() { }
+}
+
+public struct PutObjectAnnotationInput: Swift.Sendable {
+    /// The name of the annotation. Length Constraints: Minimum length of 1. Maximum length of 512 bytes.
+    /// This member is required.
+    public var annotationName: Swift.String?
+    /// The annotation payload. Must be between 1 byte and 1 MiB in size, and must be valid UTF-8 encoded text. If the payload contains invalid UTF-8 bytes, the request fails with HTTP 415 (Unsupported Media Type). To store binary data, encode the payload using Base64 before uploading.
+    /// This member is required.
+    public var annotationPayload: Smithy.ByteStream?
+    /// The name of the bucket that contains the object.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// The checksum algorithm to use. Supported values: CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512, MD5, XXHASH64, XXHASH3, XXHASH128.
+    public var checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm?
+    /// Base64-encoded CRC32 checksum of the annotation payload.
+    public var checksumCRC32: Swift.String?
+    /// Base64-encoded CRC32C checksum of the annotation payload.
+    public var checksumCRC32C: Swift.String?
+    /// Base64-encoded CRC64NVME checksum of the annotation payload.
+    public var checksumCRC64NVME: Swift.String?
+    /// Base64-encoded MD5 checksum of the annotation payload.
+    public var checksumMD5: Swift.String?
+    /// Base64-encoded SHA1 checksum of the annotation payload.
+    public var checksumSHA1: Swift.String?
+    /// Base64-encoded SHA256 checksum of the annotation payload.
+    public var checksumSHA256: Swift.String?
+    /// Base64-encoded SHA512 checksum of the annotation payload.
+    public var checksumSHA512: Swift.String?
+    /// Base64-encoded XXHASH128 checksum of the annotation payload.
+    public var checksumXXHASH128: Swift.String?
+    /// Base64-encoded XXHASH3 checksum of the annotation payload.
+    public var checksumXXHASH3: Swift.String?
+    /// Base64-encoded XXHASH64 checksum of the annotation payload.
+    public var checksumXXHASH64: Swift.String?
+    /// Base64-encoded MD5 digest of the message.
+    public var contentMD5: Swift.String?
+    /// The account ID of the expected bucket owner. If the bucket is owned by a different account, the request fails with an HTTP 403 (Access Denied) error.
+    public var expectedBucketOwner: Swift.String?
+    /// The object key.
+    /// This member is required.
+    public var key: Swift.String?
+    /// If specified, the operation only succeeds if the object's ETag matches the provided value.
+    public var objectIfMatch: Swift.String?
+    /// Confirms that the requester knows that they will be charged for the request. Bucket owners need not specify this parameter in their requests. If either the source or destination S3 bucket has Requester Pays enabled, the requester will pay for the corresponding charges. For information about downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets](https://docs.aws.amazon.com/AmazonS3/latest/dev/ObjectsinRequesterPaysBuckets.html) in the Amazon S3 User Guide. This functionality is not supported for directory buckets.
+    public var requestPayer: S3ClientTypes.RequestPayer?
+    /// The version ID of the object to attach the annotation to.
+    public var versionId: Swift.String?
+
+    public init(
+        annotationName: Swift.String? = nil,
+        annotationPayload: Smithy.ByteStream? = nil,
+        bucket: Swift.String? = nil,
+        checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm? = nil,
+        checksumCRC32: Swift.String? = nil,
+        checksumCRC32C: Swift.String? = nil,
+        checksumCRC64NVME: Swift.String? = nil,
+        checksumMD5: Swift.String? = nil,
+        checksumSHA1: Swift.String? = nil,
+        checksumSHA256: Swift.String? = nil,
+        checksumSHA512: Swift.String? = nil,
+        checksumXXHASH128: Swift.String? = nil,
+        checksumXXHASH3: Swift.String? = nil,
+        checksumXXHASH64: Swift.String? = nil,
+        contentMD5: Swift.String? = nil,
+        expectedBucketOwner: Swift.String? = nil,
+        key: Swift.String? = nil,
+        objectIfMatch: Swift.String? = nil,
+        requestPayer: S3ClientTypes.RequestPayer? = nil,
+        versionId: Swift.String? = nil
+    ) {
+        self.annotationName = annotationName
+        self.annotationPayload = annotationPayload
+        self.bucket = bucket
+        self.checksumAlgorithm = checksumAlgorithm
+        self.checksumCRC32 = checksumCRC32
+        self.checksumCRC32C = checksumCRC32C
+        self.checksumCRC64NVME = checksumCRC64NVME
+        self.checksumMD5 = checksumMD5
+        self.checksumSHA1 = checksumSHA1
+        self.checksumSHA256 = checksumSHA256
+        self.checksumSHA512 = checksumSHA512
+        self.checksumXXHASH128 = checksumXXHASH128
+        self.checksumXXHASH3 = checksumXXHASH3
+        self.checksumXXHASH64 = checksumXXHASH64
+        self.contentMD5 = contentMD5
+        self.expectedBucketOwner = expectedBucketOwner
+        self.key = key
+        self.objectIfMatch = objectIfMatch
+        self.requestPayer = requestPayer
+        self.versionId = versionId
+    }
+}
+
+public struct PutObjectAnnotationOutput: Swift.Sendable {
+    /// The name of the annotation.
+    public var annotationName: Swift.String?
+    /// The CRC32 checksum of the stored annotation.
+    public var checksumCRC32: Swift.String?
+    /// The CRC32C checksum of the stored annotation.
+    public var checksumCRC32C: Swift.String?
+    /// The CRC64NVME checksum of the stored annotation.
+    public var checksumCRC64NVME: Swift.String?
+    /// The MD5 checksum of the stored annotation.
+    public var checksumMD5: Swift.String?
+    /// The SHA1 checksum of the stored annotation.
+    public var checksumSHA1: Swift.String?
+    /// The SHA256 checksum of the stored annotation.
+    public var checksumSHA256: Swift.String?
+    /// The SHA512 checksum of the stored annotation.
+    public var checksumSHA512: Swift.String?
+    /// The type of checksum used.
+    public var checksumType: S3ClientTypes.ChecksumType?
+    /// The XXHASH128 checksum of the stored annotation.
+    public var checksumXXHASH128: Swift.String?
+    /// The XXHASH3 checksum of the stored annotation.
+    public var checksumXXHASH3: Swift.String?
+    /// The XXHASH64 checksum of the stored annotation.
+    public var checksumXXHASH64: Swift.String?
+    /// The entity tag of the annotation.
+    public var eTag: Swift.String?
+    /// The object key.
+    public var key: Swift.String?
+    /// The version ID of the object that the annotation was attached to.
+    public var objectVersionId: Swift.String?
+    /// If present, indicates that the requester was successfully charged for the request. For more information, see [Using Requester Pays buckets for storage transfers and usage](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html) in the Amazon Simple Storage Service user guide. This functionality is not supported for directory buckets.
+    public var requestCharged: S3ClientTypes.RequestCharged?
+    /// The server-side encryption algorithm used to encrypt the annotation.
+    public var serverSideEncryption: S3ClientTypes.ServerSideEncryption?
+
+    public init(
+        annotationName: Swift.String? = nil,
+        checksumCRC32: Swift.String? = nil,
+        checksumCRC32C: Swift.String? = nil,
+        checksumCRC64NVME: Swift.String? = nil,
+        checksumMD5: Swift.String? = nil,
+        checksumSHA1: Swift.String? = nil,
+        checksumSHA256: Swift.String? = nil,
+        checksumSHA512: Swift.String? = nil,
+        checksumType: S3ClientTypes.ChecksumType? = nil,
+        checksumXXHASH128: Swift.String? = nil,
+        checksumXXHASH3: Swift.String? = nil,
+        checksumXXHASH64: Swift.String? = nil,
+        eTag: Swift.String? = nil,
+        key: Swift.String? = nil,
+        objectVersionId: Swift.String? = nil,
+        requestCharged: S3ClientTypes.RequestCharged? = nil,
+        serverSideEncryption: S3ClientTypes.ServerSideEncryption? = nil
+    ) {
+        self.annotationName = annotationName
+        self.checksumCRC32 = checksumCRC32
+        self.checksumCRC32C = checksumCRC32C
+        self.checksumCRC64NVME = checksumCRC64NVME
+        self.checksumMD5 = checksumMD5
+        self.checksumSHA1 = checksumSHA1
+        self.checksumSHA256 = checksumSHA256
+        self.checksumSHA512 = checksumSHA512
+        self.checksumType = checksumType
+        self.checksumXXHASH128 = checksumXXHASH128
+        self.checksumXXHASH3 = checksumXXHASH3
+        self.checksumXXHASH64 = checksumXXHASH64
+        self.eTag = eTag
+        self.key = key
+        self.objectVersionId = objectVersionId
+        self.requestCharged = requestCharged
+        self.serverSideEncryption = serverSideEncryption
     }
 }
 
@@ -12507,10 +13580,10 @@ public struct IdempotencyParameterMismatch: ClientRuntime.ModeledError, AWSClien
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -12584,10 +13657,10 @@ public struct ObjectAlreadyInActiveTierError: ClientRuntime.ModeledError, AWSCli
     public static var fault: ClientRuntime.ErrorFault { .client }
     public static var isRetryable: Swift.Bool { false }
     public static var isThrottling: Swift.Bool { false }
-    public internal(set) var httpResponse = SmithyHTTPAPI.HTTPResponse()
-    public internal(set) var message: Swift.String?
-    public internal(set) var requestID: Swift.String?
-    public internal(set) var requestID2: Swift.String?
+    public var httpResponse = SmithyHTTPAPI.HTTPResponse()
+    public var message: Swift.String?
+    public var requestID: Swift.String?
+    public var requestID2: Swift.String? { httpResponse.requestID2 }
 
     public init() { }
 }
@@ -13456,6 +14529,59 @@ public struct SelectObjectContentOutput: Swift.Sendable {
 
 extension S3ClientTypes {
 
+    /// Specifies updates to apply to the annotation table configuration. Used as the request body for UpdateBucketMetadataAnnotationTableConfiguration.
+    public struct AnnotationTableConfigurationUpdates: Swift.Sendable {
+        /// The new configuration state to apply.
+        /// This member is required.
+        public var configurationState: S3ClientTypes.AnnotationConfigurationState?
+        /// The encryption settings for an S3 Metadata journal table or inventory table configuration.
+        public var encryptionConfiguration: S3ClientTypes.MetadataTableEncryptionConfiguration?
+        /// The new IAM role ARN to apply.
+        public var role: Swift.String?
+
+        public init(
+            configurationState: S3ClientTypes.AnnotationConfigurationState? = nil,
+            encryptionConfiguration: S3ClientTypes.MetadataTableEncryptionConfiguration? = nil,
+            role: Swift.String? = nil
+        ) {
+            self.configurationState = configurationState
+            self.encryptionConfiguration = encryptionConfiguration
+            self.role = role
+        }
+    }
+}
+
+public struct UpdateBucketMetadataAnnotationTableConfigurationInput: Swift.Sendable {
+    /// The annotation table configuration updates to apply.
+    /// This member is required.
+    public var annotationTableConfiguration: S3ClientTypes.AnnotationTableConfigurationUpdates?
+    /// The name of the bucket whose annotation table configuration to update.
+    /// This member is required.
+    public var bucket: Swift.String?
+    /// Checksum algorithm for the request payload.
+    public var checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm?
+    /// Base64-encoded MD5 digest of the message body.
+    public var contentMD5: Swift.String?
+    /// The account ID of the expected bucket owner.
+    public var expectedBucketOwner: Swift.String?
+
+    public init(
+        annotationTableConfiguration: S3ClientTypes.AnnotationTableConfigurationUpdates? = nil,
+        bucket: Swift.String? = nil,
+        checksumAlgorithm: S3ClientTypes.ChecksumAlgorithm? = nil,
+        contentMD5: Swift.String? = nil,
+        expectedBucketOwner: Swift.String? = nil
+    ) {
+        self.annotationTableConfiguration = annotationTableConfiguration
+        self.bucket = bucket
+        self.checksumAlgorithm = checksumAlgorithm
+        self.contentMD5 = contentMD5
+        self.expectedBucketOwner = expectedBucketOwner
+    }
+}
+
+extension S3ClientTypes {
+
     /// The specified updates to the S3 Metadata inventory table configuration.
     public struct InventoryTableConfigurationUpdates: Swift.Sendable {
         /// The configuration state of the inventory table, indicating whether the inventory table is enabled or disabled.
@@ -13779,6 +14905,8 @@ public struct UploadPartOutput: Swift.Sendable {
     public var sseCustomerKeyMD5: Swift.String?
     /// If present, indicates the ID of the KMS key that was used for object encryption.
     public var ssekmsKeyId: Swift.String?
+    /// Version ID of the object. Returns the Version ID of the object for the uploaded part, if bucket versioning is enabled. This functionality is not supported for directory buckets.
+    public var versionId: Swift.String?
 
     public init(
         bucketKeyEnabled: Swift.Bool? = nil,
@@ -13797,7 +14925,8 @@ public struct UploadPartOutput: Swift.Sendable {
         serverSideEncryption: S3ClientTypes.ServerSideEncryption? = nil,
         sseCustomerAlgorithm: Swift.String? = nil,
         sseCustomerKeyMD5: Swift.String? = nil,
-        ssekmsKeyId: Swift.String? = nil
+        ssekmsKeyId: Swift.String? = nil,
+        versionId: Swift.String? = nil
     ) {
         self.bucketKeyEnabled = bucketKeyEnabled
         self.checksumCRC32 = checksumCRC32
@@ -13816,12 +14945,13 @@ public struct UploadPartOutput: Swift.Sendable {
         self.sseCustomerAlgorithm = sseCustomerAlgorithm
         self.sseCustomerKeyMD5 = sseCustomerKeyMD5
         self.ssekmsKeyId = ssekmsKeyId
+        self.versionId = versionId
     }
 }
 
 extension UploadPartOutput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "UploadPartOutput(bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), eTag: \(Swift.String(describing: eTag)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "UploadPartOutput(bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), checksumCRC32: \(Swift.String(describing: checksumCRC32)), checksumCRC32C: \(Swift.String(describing: checksumCRC32C)), checksumCRC64NVME: \(Swift.String(describing: checksumCRC64NVME)), checksumMD5: \(Swift.String(describing: checksumMD5)), checksumSHA1: \(Swift.String(describing: checksumSHA1)), checksumSHA256: \(Swift.String(describing: checksumSHA256)), checksumSHA512: \(Swift.String(describing: checksumSHA512)), checksumXXHASH128: \(Swift.String(describing: checksumXXHASH128)), checksumXXHASH3: \(Swift.String(describing: checksumXXHASH3)), checksumXXHASH64: \(Swift.String(describing: checksumXXHASH64)), eTag: \(Swift.String(describing: eTag)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), versionId: \(Swift.String(describing: versionId)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 public struct UploadPartCopyInput: Swift.Sendable {
@@ -14007,6 +15137,8 @@ public struct UploadPartCopyOutput: Swift.Sendable {
     public var sseCustomerKeyMD5: Swift.String?
     /// If present, indicates the ID of the KMS key that was used for object encryption.
     public var ssekmsKeyId: Swift.String?
+    /// Version ID of the object. Returns the Version ID of the object for the copied part, if bucket versioning is enabled. This functionality is not supported for directory buckets.
+    public var versionId: Swift.String?
 
     public init(
         bucketKeyEnabled: Swift.Bool? = nil,
@@ -14016,7 +15148,8 @@ public struct UploadPartCopyOutput: Swift.Sendable {
         serverSideEncryption: S3ClientTypes.ServerSideEncryption? = nil,
         sseCustomerAlgorithm: Swift.String? = nil,
         sseCustomerKeyMD5: Swift.String? = nil,
-        ssekmsKeyId: Swift.String? = nil
+        ssekmsKeyId: Swift.String? = nil,
+        versionId: Swift.String? = nil
     ) {
         self.bucketKeyEnabled = bucketKeyEnabled
         self.copyPartResult = copyPartResult
@@ -14026,12 +15159,13 @@ public struct UploadPartCopyOutput: Swift.Sendable {
         self.sseCustomerAlgorithm = sseCustomerAlgorithm
         self.sseCustomerKeyMD5 = sseCustomerKeyMD5
         self.ssekmsKeyId = ssekmsKeyId
+        self.versionId = versionId
     }
 }
 
 extension UploadPartCopyOutput: Swift.CustomDebugStringConvertible {
     public var debugDescription: Swift.String {
-        "UploadPartCopyOutput(bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), copyPartResult: \(Swift.String(describing: copyPartResult)), copySourceVersionId: \(Swift.String(describing: copySourceVersionId)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
+        "UploadPartCopyOutput(bucketKeyEnabled: \(Swift.String(describing: bucketKeyEnabled)), copyPartResult: \(Swift.String(describing: copyPartResult)), copySourceVersionId: \(Swift.String(describing: copySourceVersionId)), requestCharged: \(Swift.String(describing: requestCharged)), serverSideEncryption: \(Swift.String(describing: serverSideEncryption)), sseCustomerAlgorithm: \(Swift.String(describing: sseCustomerAlgorithm)), sseCustomerKeyMD5: \(Swift.String(describing: sseCustomerKeyMD5)), versionId: \(Swift.String(describing: versionId)), ssekmsKeyId: \"CONTENT_REDACTED\")"}
 }
 
 public struct WriteGetObjectResponseInput: Swift.Sendable {
@@ -14408,6 +15542,9 @@ extension CopyObjectInput {
         if let acl = value.acl {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-acl", value: Swift.String(acl.rawValue)))
         }
+        if let annotationDirective = value.annotationDirective {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-annotation-directive", value: Swift.String(annotationDirective.rawValue)))
+        }
         if let bucketKeyEnabled = value.bucketKeyEnabled {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-server-side-encryption-bucket-key-enabled", value: Swift.String(bucketKeyEnabled)))
         }
@@ -14482,6 +15619,15 @@ extension CopyObjectInput {
         }
         if let metadataDirective = value.metadataDirective {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-metadata-directive", value: Swift.String(metadataDirective.rawValue)))
+        }
+        if let objectLockEventHold = value.objectLockEventHold {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold", value: Swift.String(objectLockEventHold.rawValue)))
+        }
+        if let objectLockEventHoldDurationDays = value.objectLockEventHoldDurationDays {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold-duration-days", value: Swift.String(objectLockEventHoldDurationDays)))
+        }
+        if let objectLockEventHoldDurationYears = value.objectLockEventHoldDurationYears {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold-duration-years", value: Swift.String(objectLockEventHoldDurationYears)))
         }
         if let objectLockLegalHoldStatus = value.objectLockLegalHoldStatus {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-legal-hold", value: Swift.String(objectLockLegalHoldStatus.rawValue)))
@@ -14710,6 +15856,15 @@ extension CreateMultipartUploadInput {
         }
         if let grantWriteACP = value.grantWriteACP {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-grant-write-acp", value: Swift.String(grantWriteACP)))
+        }
+        if let objectLockEventHold = value.objectLockEventHold {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold", value: Swift.String(objectLockEventHold.rawValue)))
+        }
+        if let objectLockEventHoldDurationDays = value.objectLockEventHoldDurationDays {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold-duration-days", value: Swift.String(objectLockEventHoldDurationDays)))
+        }
+        if let objectLockEventHoldDurationYears = value.objectLockEventHoldDurationYears {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold-duration-years", value: Swift.String(objectLockEventHoldDurationYears)))
         }
         if let objectLockLegalHoldStatus = value.objectLockLegalHoldStatus {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-legal-hold", value: Swift.String(objectLockLegalHoldStatus.rawValue)))
@@ -15280,6 +16435,52 @@ extension DeleteObjectInput {
     }
 }
 
+extension DeleteObjectAnnotationInput {
+
+    static func urlPathProvider(_ value: DeleteObjectAnnotationInput) -> Swift.String? {
+        guard let key = value.key else {
+            return nil
+        }
+        return "/\(key.urlPercentEncoding(encodeForwardSlash: false))"
+    }
+}
+
+extension DeleteObjectAnnotationInput {
+
+    static func headerProvider(_ value: DeleteObjectAnnotationInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        if let objectIfMatch = value.objectIfMatch {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-if-match", value: Swift.String(objectIfMatch)))
+        }
+        if let requestPayer = value.requestPayer {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-request-payer", value: Swift.String(requestPayer.rawValue)))
+        }
+        return items
+    }
+}
+
+extension DeleteObjectAnnotationInput {
+
+    static func queryItemProvider(_ value: DeleteObjectAnnotationInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "annotation", value: nil))
+        if let versionId = value.versionId {
+            let versionIdQueryItem = Smithy.URIQueryItem(name: "versionId".urlPercentEncoding(), value: Swift.String(versionId).urlPercentEncoding())
+            items.append(versionIdQueryItem)
+        }
+        guard let annotationName = value.annotationName else {
+            let message = "Creating a URL Query Item failed. annotationName is required and must not be nil."
+            throw Smithy.ClientError.unknownError(message)
+        }
+        let annotationNameQueryItem = Smithy.URIQueryItem(name: "annotationName".urlPercentEncoding(), value: Swift.String(annotationName).urlPercentEncoding())
+        items.append(annotationNameQueryItem)
+        return items
+    }
+}
+
 extension DeleteObjectsInput {
 
     static func urlPathProvider(_ value: DeleteObjectsInput) -> Swift.String? {
@@ -15521,6 +16722,33 @@ extension GetBucketCorsInput {
     static func queryItemProvider(_ value: GetBucketCorsInput) throws -> [Smithy.URIQueryItem] {
         var items = [Smithy.URIQueryItem]()
         items.append(Smithy.URIQueryItem(name: "cors", value: nil))
+        return items
+    }
+}
+
+extension GetBucketDefaultStorageClassInput {
+
+    static func urlPathProvider(_ value: GetBucketDefaultStorageClassInput) -> Swift.String? {
+        return "/"
+    }
+}
+
+extension GetBucketDefaultStorageClassInput {
+
+    static func headerProvider(_ value: GetBucketDefaultStorageClassInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        return items
+    }
+}
+
+extension GetBucketDefaultStorageClassInput {
+
+    static func queryItemProvider(_ value: GetBucketDefaultStorageClassInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "default-storage-class", value: nil))
         return items
     }
 }
@@ -16161,6 +17389,53 @@ extension GetObjectAclInput {
     }
 }
 
+extension GetObjectAnnotationInput {
+
+    static func urlPathProvider(_ value: GetObjectAnnotationInput) -> Swift.String? {
+        guard let key = value.key else {
+            return nil
+        }
+        return "/\(key.urlPercentEncoding(encodeForwardSlash: false))"
+    }
+}
+
+extension GetObjectAnnotationInput {
+
+    static func headerProvider(_ value: GetObjectAnnotationInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let checksumMode = value.checksumMode {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-mode", value: Swift.String(checksumMode.rawValue)))
+        }
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        if let requestPayer = value.requestPayer {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-request-payer", value: Swift.String(requestPayer.rawValue)))
+        }
+        return items
+    }
+}
+
+extension GetObjectAnnotationInput {
+
+    static func queryItemProvider(_ value: GetObjectAnnotationInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "annotation", value: nil))
+        items.append(Smithy.URIQueryItem(name: "x-id", value: "GetObjectAnnotation"))
+        if let versionId = value.versionId {
+            let versionIdQueryItem = Smithy.URIQueryItem(name: "versionId".urlPercentEncoding(), value: Swift.String(versionId).urlPercentEncoding())
+            items.append(versionIdQueryItem)
+        }
+        guard let annotationName = value.annotationName else {
+            let message = "Creating a URL Query Item failed. annotationName is required and must not be nil."
+            throw Smithy.ClientError.unknownError(message)
+        }
+        let annotationNameQueryItem = Smithy.URIQueryItem(name: "annotationName".urlPercentEncoding(), value: Swift.String(annotationName).urlPercentEncoding())
+        items.append(annotationNameQueryItem)
+        return items
+    }
+}
+
 extension GetObjectAttributesInput {
 
     static func urlPathProvider(_ value: GetObjectAttributesInput) -> Swift.String? {
@@ -16388,6 +17663,57 @@ extension GetObjectTorrentInput {
     static func queryItemProvider(_ value: GetObjectTorrentInput) throws -> [Smithy.URIQueryItem] {
         var items = [Smithy.URIQueryItem]()
         items.append(Smithy.URIQueryItem(name: "torrent", value: nil))
+        return items
+    }
+}
+
+extension GetPartInput {
+
+    static func urlPathProvider(_ value: GetPartInput) -> Swift.String? {
+        guard let key = value.key else {
+            return nil
+        }
+        return "/\(key.urlPercentEncoding(encodeForwardSlash: false))"
+    }
+}
+
+extension GetPartInput {
+
+    static func headerProvider(_ value: GetPartInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let checksumMode = value.checksumMode {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-mode", value: Swift.String(checksumMode.rawValue)))
+        }
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        if let range = value.range {
+            items.add(SmithyHTTPAPI.Header(name: "Range", value: Swift.String(range)))
+        }
+        if let requestPayer = value.requestPayer {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-request-payer", value: Swift.String(requestPayer.rawValue)))
+        }
+        return items
+    }
+}
+
+extension GetPartInput {
+
+    static func queryItemProvider(_ value: GetPartInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "part", value: nil))
+        guard let partNumber = value.partNumber else {
+            let message = "Creating a URL Query Item failed. partNumber is required and must not be nil."
+            throw Smithy.ClientError.unknownError(message)
+        }
+        let partNumberQueryItem = Smithy.URIQueryItem(name: "partNumber".urlPercentEncoding(), value: Swift.String(partNumber).urlPercentEncoding())
+        items.append(partNumberQueryItem)
+        guard let uploadId = value.uploadId else {
+            let message = "Creating a URL Query Item failed. uploadId is required and must not be nil."
+            throw Smithy.ClientError.unknownError(message)
+        }
+        let uploadIdQueryItem = Smithy.URIQueryItem(name: "uploadId".urlPercentEncoding(), value: Swift.String(uploadId).urlPercentEncoding())
+        items.append(uploadIdQueryItem)
         return items
     }
 }
@@ -16761,6 +18087,56 @@ extension ListMultipartUploadsInput {
         if let keyMarker = value.keyMarker {
             let keyMarkerQueryItem = Smithy.URIQueryItem(name: "key-marker".urlPercentEncoding(), value: Swift.String(keyMarker).urlPercentEncoding())
             items.append(keyMarkerQueryItem)
+        }
+        return items
+    }
+}
+
+extension ListObjectAnnotationsInput {
+
+    static func urlPathProvider(_ value: ListObjectAnnotationsInput) -> Swift.String? {
+        guard let key = value.key else {
+            return nil
+        }
+        return "/\(key.urlPercentEncoding(encodeForwardSlash: false))"
+    }
+}
+
+extension ListObjectAnnotationsInput {
+
+    static func headerProvider(_ value: ListObjectAnnotationsInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        if let requestPayer = value.requestPayer {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-request-payer", value: Swift.String(requestPayer.rawValue)))
+        }
+        return items
+    }
+}
+
+extension ListObjectAnnotationsInput {
+
+    static func queryItemProvider(_ value: ListObjectAnnotationsInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "annotation", value: nil))
+        items.append(Smithy.URIQueryItem(name: "x-id", value: "ListObjectAnnotations"))
+        if let versionId = value.versionId {
+            let versionIdQueryItem = Smithy.URIQueryItem(name: "versionId".urlPercentEncoding(), value: Swift.String(versionId).urlPercentEncoding())
+            items.append(versionIdQueryItem)
+        }
+        if let continuationToken = value.continuationToken {
+            let continuationTokenQueryItem = Smithy.URIQueryItem(name: "continuation-token".urlPercentEncoding(), value: Swift.String(continuationToken).urlPercentEncoding())
+            items.append(continuationTokenQueryItem)
+        }
+        if let annotationPrefix = value.annotationPrefix {
+            let annotationPrefixQueryItem = Smithy.URIQueryItem(name: "annotation-prefix".urlPercentEncoding(), value: Swift.String(annotationPrefix).urlPercentEncoding())
+            items.append(annotationPrefixQueryItem)
+        }
+        if let maxAnnotationResults = value.maxAnnotationResults {
+            let maxAnnotationResultsQueryItem = Smithy.URIQueryItem(name: "max-annotation-results".urlPercentEncoding(), value: Swift.String(maxAnnotationResults).urlPercentEncoding())
+            items.append(maxAnnotationResultsQueryItem)
         }
         return items
     }
@@ -17183,6 +18559,39 @@ extension PutBucketCorsInput {
     static func queryItemProvider(_ value: PutBucketCorsInput) throws -> [Smithy.URIQueryItem] {
         var items = [Smithy.URIQueryItem]()
         items.append(Smithy.URIQueryItem(name: "cors", value: nil))
+        return items
+    }
+}
+
+extension PutBucketDefaultStorageClassInput {
+
+    static func urlPathProvider(_ value: PutBucketDefaultStorageClassInput) -> Swift.String? {
+        return "/"
+    }
+}
+
+extension PutBucketDefaultStorageClassInput {
+
+    static func headerProvider(_ value: PutBucketDefaultStorageClassInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let checksumAlgorithm = value.checksumAlgorithm {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-sdk-checksum-algorithm", value: Swift.String(checksumAlgorithm.rawValue)))
+        }
+        if let contentMD5 = value.contentMD5 {
+            items.add(SmithyHTTPAPI.Header(name: "Content-MD5", value: Swift.String(contentMD5)))
+        }
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        return items
+    }
+}
+
+extension PutBucketDefaultStorageClassInput {
+
+    static func queryItemProvider(_ value: PutBucketDefaultStorageClassInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "default-storage-class", value: nil))
         return items
     }
 }
@@ -17753,6 +19162,15 @@ extension PutObjectInput {
         if let ifNoneMatch = value.ifNoneMatch {
             items.add(SmithyHTTPAPI.Header(name: "If-None-Match", value: Swift.String(ifNoneMatch)))
         }
+        if let objectLockEventHold = value.objectLockEventHold {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold", value: Swift.String(objectLockEventHold.rawValue)))
+        }
+        if let objectLockEventHoldDurationDays = value.objectLockEventHoldDurationDays {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold-duration-days", value: Swift.String(objectLockEventHoldDurationDays)))
+        }
+        if let objectLockEventHoldDurationYears = value.objectLockEventHoldDurationYears {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-event-hold-duration-years", value: Swift.String(objectLockEventHoldDurationYears)))
+        }
         if let objectLockLegalHoldStatus = value.objectLockLegalHoldStatus {
             items.add(SmithyHTTPAPI.Header(name: "x-amz-object-lock-legal-hold", value: Swift.String(objectLockLegalHoldStatus.rawValue)))
         }
@@ -17871,6 +19289,88 @@ extension PutObjectAclInput {
             let versionIdQueryItem = Smithy.URIQueryItem(name: "versionId".urlPercentEncoding(), value: Swift.String(versionId).urlPercentEncoding())
             items.append(versionIdQueryItem)
         }
+        return items
+    }
+}
+
+extension PutObjectAnnotationInput {
+
+    static func urlPathProvider(_ value: PutObjectAnnotationInput) -> Swift.String? {
+        guard let key = value.key else {
+            return nil
+        }
+        return "/\(key.urlPercentEncoding(encodeForwardSlash: false))"
+    }
+}
+
+extension PutObjectAnnotationInput {
+
+    static func headerProvider(_ value: PutObjectAnnotationInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let checksumAlgorithm = value.checksumAlgorithm {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-sdk-checksum-algorithm", value: Swift.String(checksumAlgorithm.rawValue)))
+        }
+        if let checksumCRC32 = value.checksumCRC32 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-crc32", value: Swift.String(checksumCRC32)))
+        }
+        if let checksumCRC32C = value.checksumCRC32C {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-crc32c", value: Swift.String(checksumCRC32C)))
+        }
+        if let checksumCRC64NVME = value.checksumCRC64NVME {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-crc64nvme", value: Swift.String(checksumCRC64NVME)))
+        }
+        if let checksumMD5 = value.checksumMD5 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-md5", value: Swift.String(checksumMD5)))
+        }
+        if let checksumSHA1 = value.checksumSHA1 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-sha1", value: Swift.String(checksumSHA1)))
+        }
+        if let checksumSHA256 = value.checksumSHA256 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-sha256", value: Swift.String(checksumSHA256)))
+        }
+        if let checksumSHA512 = value.checksumSHA512 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-sha512", value: Swift.String(checksumSHA512)))
+        }
+        if let checksumXXHASH128 = value.checksumXXHASH128 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-xxhash128", value: Swift.String(checksumXXHASH128)))
+        }
+        if let checksumXXHASH3 = value.checksumXXHASH3 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-xxhash3", value: Swift.String(checksumXXHASH3)))
+        }
+        if let checksumXXHASH64 = value.checksumXXHASH64 {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-checksum-xxhash64", value: Swift.String(checksumXXHASH64)))
+        }
+        if let contentMD5 = value.contentMD5 {
+            items.add(SmithyHTTPAPI.Header(name: "Content-MD5", value: Swift.String(contentMD5)))
+        }
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        if let objectIfMatch = value.objectIfMatch {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-object-if-match", value: Swift.String(objectIfMatch)))
+        }
+        if let requestPayer = value.requestPayer {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-request-payer", value: Swift.String(requestPayer.rawValue)))
+        }
+        return items
+    }
+}
+
+extension PutObjectAnnotationInput {
+
+    static func queryItemProvider(_ value: PutObjectAnnotationInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "annotation", value: nil))
+        if let versionId = value.versionId {
+            let versionIdQueryItem = Smithy.URIQueryItem(name: "versionId".urlPercentEncoding(), value: Swift.String(versionId).urlPercentEncoding())
+            items.append(versionIdQueryItem)
+        }
+        guard let annotationName = value.annotationName else {
+            let message = "Creating a URL Query Item failed. annotationName is required and must not be nil."
+            throw Smithy.ClientError.unknownError(message)
+        }
+        let annotationNameQueryItem = Smithy.URIQueryItem(name: "annotationName".urlPercentEncoding(), value: Swift.String(annotationName).urlPercentEncoding())
+        items.append(annotationNameQueryItem)
         return items
     }
 }
@@ -18212,6 +19712,39 @@ extension SelectObjectContentInput {
         var items = [Smithy.URIQueryItem]()
         items.append(Smithy.URIQueryItem(name: "select", value: nil))
         items.append(Smithy.URIQueryItem(name: "select-type", value: "2"))
+        return items
+    }
+}
+
+extension UpdateBucketMetadataAnnotationTableConfigurationInput {
+
+    static func urlPathProvider(_ value: UpdateBucketMetadataAnnotationTableConfigurationInput) -> Swift.String? {
+        return "/"
+    }
+}
+
+extension UpdateBucketMetadataAnnotationTableConfigurationInput {
+
+    static func headerProvider(_ value: UpdateBucketMetadataAnnotationTableConfigurationInput) -> SmithyHTTPAPI.Headers {
+        var items = SmithyHTTPAPI.Headers()
+        if let checksumAlgorithm = value.checksumAlgorithm {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-sdk-checksum-algorithm", value: Swift.String(checksumAlgorithm.rawValue)))
+        }
+        if let contentMD5 = value.contentMD5 {
+            items.add(SmithyHTTPAPI.Header(name: "Content-MD5", value: Swift.String(contentMD5)))
+        }
+        if let expectedBucketOwner = value.expectedBucketOwner {
+            items.add(SmithyHTTPAPI.Header(name: "x-amz-expected-bucket-owner", value: Swift.String(expectedBucketOwner)))
+        }
+        return items
+    }
+}
+
+extension UpdateBucketMetadataAnnotationTableConfigurationInput {
+
+    static func queryItemProvider(_ value: UpdateBucketMetadataAnnotationTableConfigurationInput) throws -> [Smithy.URIQueryItem] {
+        var items = [Smithy.URIQueryItem]()
+        items.append(Smithy.URIQueryItem(name: "metadataAnnotationTable", value: nil))
         return items
     }
 }
@@ -18735,6 +20268,14 @@ extension PutBucketCorsInput {
     }
 }
 
+extension PutBucketDefaultStorageClassInput {
+
+    static func write(value: PutBucketDefaultStorageClassInput?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["DefaultStorageClassConfiguration"].write(value.defaultStorageClassConfiguration, with: S3ClientTypes.DefaultStorageClassConfiguration.write(value:to:))
+    }
+}
+
 extension PutBucketEncryptionInput {
 
     static func write(value: PutBucketEncryptionInput?, to writer: SmithyXML.Writer) throws {
@@ -18863,6 +20404,14 @@ extension PutObjectAclInput {
     }
 }
 
+extension PutObjectAnnotationInput {
+
+    static func write(value: PutObjectAnnotationInput?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["AnnotationPayload"].write(value.annotationPayload)
+    }
+}
+
 extension PutObjectLegalHoldInput {
 
     static func write(value: PutObjectLegalHoldInput?, to writer: SmithyXML.Writer) throws {
@@ -18924,6 +20473,14 @@ extension SelectObjectContentInput {
     }
 }
 
+extension UpdateBucketMetadataAnnotationTableConfigurationInput {
+
+    static func write(value: UpdateBucketMetadataAnnotationTableConfigurationInput?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["AnnotationTableConfiguration"].write(value.annotationTableConfiguration, with: S3ClientTypes.AnnotationTableConfigurationUpdates.write(value:to:))
+    }
+}
+
 extension UpdateBucketMetadataInventoryTableConfigurationInput {
 
     static func write(value: UpdateBucketMetadataInventoryTableConfigurationInput?, to writer: SmithyXML.Writer) throws {
@@ -18970,6 +20527,9 @@ extension AbortMultipartUploadOutput {
         var value = AbortMultipartUploadOutput()
         if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
             value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        if let versionIdHeaderValue = httpResponse.headers.value(for: "x-amz-version-id") {
+            value.versionId = versionIdHeaderValue
         }
         return value
     }
@@ -19129,6 +20689,9 @@ extension CreateMultipartUploadOutput {
         if let serverSideEncryptionHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption") {
             value.serverSideEncryption = S3ClientTypes.ServerSideEncryption(rawValue: serverSideEncryptionHeaderValue)
         }
+        if let versionIdHeaderValue = httpResponse.headers.value(for: "x-amz-version-id") {
+            value.versionId = versionIdHeaderValue
+        }
         value.bucket = try reader["Bucket"].readIfPresent()
         value.key = try reader["Key"].readIfPresent()
         value.uploadId = try reader["UploadId"].readIfPresent()
@@ -19282,6 +20845,20 @@ extension DeleteObjectOutput {
     }
 }
 
+extension DeleteObjectAnnotationOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> DeleteObjectAnnotationOutput {
+        var value = DeleteObjectAnnotationOutput()
+        if let objectVersionIdHeaderValue = httpResponse.headers.value(for: "x-amz-object-version-id") {
+            value.objectVersionId = objectVersionIdHeaderValue
+        }
+        if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
+            value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        return value
+    }
+}
+
 extension DeleteObjectsOutput {
 
     static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> DeleteObjectsOutput {
@@ -19376,6 +20953,18 @@ extension GetBucketCorsOutput {
         let reader = responseReader
         var value = GetBucketCorsOutput()
         value.corsRules = try reader["CORSRule"].readListIfPresent(memberReadingClosure: S3ClientTypes.CORSRule.read(from:), memberNodeInfo: "member", isFlattened: true)
+        return value
+    }
+}
+
+extension GetBucketDefaultStorageClassOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> GetBucketDefaultStorageClassOutput {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let reader = responseReader
+        var value = GetBucketDefaultStorageClassOutput()
+        value.defaultStorageClassConfiguration = try reader.readIfPresent(with: S3ClientTypes.DefaultStorageClassConfiguration.read(from:))
         return value
     }
 }
@@ -19687,6 +21276,15 @@ extension GetObjectOutput {
         if let missingMetaHeaderValue = httpResponse.headers.value(for: "x-amz-missing-meta") {
             value.missingMeta = Swift.Int(missingMetaHeaderValue) ?? 0
         }
+        if let objectLockEventHoldHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-event-hold") {
+            value.objectLockEventHold = S3ClientTypes.ObjectLockEventHold(rawValue: objectLockEventHoldHeaderValue)
+        }
+        if let objectLockEventHoldDurationDaysHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-event-hold-duration-days") {
+            value.objectLockEventHoldDurationDays = Swift.Int(objectLockEventHoldDurationDaysHeaderValue) ?? 0
+        }
+        if let objectLockEventHoldDurationYearsHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-event-hold-duration-years") {
+            value.objectLockEventHoldDurationYears = Swift.Int(objectLockEventHoldDurationYearsHeaderValue) ?? 0
+        }
         if let objectLockLegalHoldStatusHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-legal-hold") {
             value.objectLockLegalHoldStatus = S3ClientTypes.ObjectLockLegalHoldStatus(rawValue: objectLockLegalHoldStatusHeaderValue)
         }
@@ -19768,6 +21366,76 @@ extension GetObjectAclOutput {
         }
         value.grants = try reader["AccessControlList"].readListIfPresent(memberReadingClosure: S3ClientTypes.Grant.read(from:), memberNodeInfo: "Grant", isFlattened: false)
         value.owner = try reader["Owner"].readIfPresent(with: S3ClientTypes.Owner.read(from:))
+        return value
+    }
+}
+
+extension GetObjectAnnotationOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> GetObjectAnnotationOutput {
+        var value = GetObjectAnnotationOutput()
+        if let checksumCRC32HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc32") {
+            value.checksumCRC32 = checksumCRC32HeaderValue
+        }
+        if let checksumCRC32CHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc32c") {
+            value.checksumCRC32C = checksumCRC32CHeaderValue
+        }
+        if let checksumCRC64NVMEHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc64nvme") {
+            value.checksumCRC64NVME = checksumCRC64NVMEHeaderValue
+        }
+        if let checksumMD5HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-md5") {
+            value.checksumMD5 = checksumMD5HeaderValue
+        }
+        if let checksumSHA1HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha1") {
+            value.checksumSHA1 = checksumSHA1HeaderValue
+        }
+        if let checksumSHA256HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha256") {
+            value.checksumSHA256 = checksumSHA256HeaderValue
+        }
+        if let checksumSHA512HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha512") {
+            value.checksumSHA512 = checksumSHA512HeaderValue
+        }
+        if let checksumTypeHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-type") {
+            value.checksumType = S3ClientTypes.ChecksumType(rawValue: checksumTypeHeaderValue)
+        }
+        if let checksumXXHASH128HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash128") {
+            value.checksumXXHASH128 = checksumXXHASH128HeaderValue
+        }
+        if let checksumXXHASH3HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash3") {
+            value.checksumXXHASH3 = checksumXXHASH3HeaderValue
+        }
+        if let checksumXXHASH64HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash64") {
+            value.checksumXXHASH64 = checksumXXHASH64HeaderValue
+        }
+        if let contentLengthHeaderValue = httpResponse.headers.value(for: "Content-Length") {
+            value.contentLength = Swift.Int(contentLengthHeaderValue) ?? 0
+        }
+        if let eTagHeaderValue = httpResponse.headers.value(for: "ETag") {
+            value.eTag = eTagHeaderValue
+        }
+        if let lastModifiedHeaderValue = httpResponse.headers.value(for: "Last-Modified") {
+            value.lastModified = SmithyTimestamps.TimestampFormatter(format: .httpDate).date(from: lastModifiedHeaderValue)
+        }
+        if let objectVersionIdHeaderValue = httpResponse.headers.value(for: "x-amz-object-version-id") {
+            value.objectVersionId = objectVersionIdHeaderValue
+        }
+        if let replicationStatusHeaderValue = httpResponse.headers.value(for: "x-amz-replication-status") {
+            value.replicationStatus = S3ClientTypes.ReplicationStatus(rawValue: replicationStatusHeaderValue)
+        }
+        if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
+            value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        if let serverSideEncryptionHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption") {
+            value.serverSideEncryption = S3ClientTypes.ServerSideEncryption(rawValue: serverSideEncryptionHeaderValue)
+        }
+        switch httpResponse.body {
+        case .data(let data):
+            value.annotationPayload = .data(data)
+        case .stream(let stream):
+            value.annotationPayload = .stream(stream)
+        case .noStream:
+            value.annotationPayload = nil
+        }
         return value
     }
 }
@@ -19857,6 +21525,85 @@ extension GetObjectTorrentOutput {
         var value = GetObjectTorrentOutput()
         if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
             value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        switch httpResponse.body {
+        case .data(let data):
+            value.body = .data(data)
+        case .stream(let stream):
+            value.body = .stream(stream)
+        case .noStream:
+            value.body = nil
+        }
+        return value
+    }
+}
+
+extension GetPartOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> GetPartOutput {
+        var value = GetPartOutput()
+        if let acceptRangesHeaderValue = httpResponse.headers.value(for: "accept-ranges") {
+            value.acceptRanges = acceptRangesHeaderValue
+        }
+        if let bucketKeyEnabledHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption-bucket-key-enabled") {
+            value.bucketKeyEnabled = Swift.Bool(bucketKeyEnabledHeaderValue) ?? false
+        }
+        if let checksumCRC32HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc32") {
+            value.checksumCRC32 = checksumCRC32HeaderValue
+        }
+        if let checksumCRC32CHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc32c") {
+            value.checksumCRC32C = checksumCRC32CHeaderValue
+        }
+        if let checksumCRC64NVMEHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc64nvme") {
+            value.checksumCRC64NVME = checksumCRC64NVMEHeaderValue
+        }
+        if let checksumMD5HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-md5") {
+            value.checksumMD5 = checksumMD5HeaderValue
+        }
+        if let checksumSHA1HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha1") {
+            value.checksumSHA1 = checksumSHA1HeaderValue
+        }
+        if let checksumSHA256HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha256") {
+            value.checksumSHA256 = checksumSHA256HeaderValue
+        }
+        if let checksumSHA512HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha512") {
+            value.checksumSHA512 = checksumSHA512HeaderValue
+        }
+        if let checksumXXHASH128HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash128") {
+            value.checksumXXHASH128 = checksumXXHASH128HeaderValue
+        }
+        if let checksumXXHASH3HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash3") {
+            value.checksumXXHASH3 = checksumXXHASH3HeaderValue
+        }
+        if let checksumXXHASH64HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash64") {
+            value.checksumXXHASH64 = checksumXXHASH64HeaderValue
+        }
+        if let contentLengthHeaderValue = httpResponse.headers.value(for: "Content-Length") {
+            value.contentLength = Swift.Int(contentLengthHeaderValue) ?? 0
+        }
+        if let contentRangeHeaderValue = httpResponse.headers.value(for: "Content-Range") {
+            value.contentRange = contentRangeHeaderValue
+        }
+        if let eTagHeaderValue = httpResponse.headers.value(for: "ETag") {
+            value.eTag = eTagHeaderValue
+        }
+        if let multipartUploadStatusHeaderValue = httpResponse.headers.value(for: "x-amz-multipart-upload-status") {
+            value.multipartUploadStatus = S3ClientTypes.MultipartUploadStatus(rawValue: multipartUploadStatusHeaderValue)
+        }
+        if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
+            value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        if let ssekmsKeyIdHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption-aws-kms-key-id") {
+            value.ssekmsKeyId = ssekmsKeyIdHeaderValue
+        }
+        if let serverSideEncryptionHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption") {
+            value.serverSideEncryption = S3ClientTypes.ServerSideEncryption(rawValue: serverSideEncryptionHeaderValue)
+        }
+        if let storageClassHeaderValue = httpResponse.headers.value(for: "x-amz-storage-class") {
+            value.storageClass = S3ClientTypes.StorageClass(rawValue: storageClassHeaderValue)
+        }
+        if let versionIdHeaderValue = httpResponse.headers.value(for: "x-amz-version-id") {
+            value.versionId = versionIdHeaderValue
         }
         switch httpResponse.body {
         case .data(let data):
@@ -19989,6 +21736,15 @@ extension HeadObjectOutput {
         }
         if let missingMetaHeaderValue = httpResponse.headers.value(for: "x-amz-missing-meta") {
             value.missingMeta = Swift.Int(missingMetaHeaderValue) ?? 0
+        }
+        if let objectLockEventHoldHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-event-hold") {
+            value.objectLockEventHold = S3ClientTypes.ObjectLockEventHold(rawValue: objectLockEventHoldHeaderValue)
+        }
+        if let objectLockEventHoldDurationDaysHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-event-hold-duration-days") {
+            value.objectLockEventHoldDurationDays = Swift.Int(objectLockEventHoldDurationDaysHeaderValue) ?? 0
+        }
+        if let objectLockEventHoldDurationYearsHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-event-hold-duration-years") {
+            value.objectLockEventHoldDurationYears = Swift.Int(objectLockEventHoldDurationYearsHeaderValue) ?? 0
         }
         if let objectLockLegalHoldStatusHeaderValue = httpResponse.headers.value(for: "x-amz-object-lock-legal-hold") {
             value.objectLockLegalHoldStatus = S3ClientTypes.ObjectLockLegalHoldStatus(rawValue: objectLockLegalHoldStatusHeaderValue)
@@ -20165,6 +21921,31 @@ extension ListMultipartUploadsOutput {
     }
 }
 
+extension ListObjectAnnotationsOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> ListObjectAnnotationsOutput {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let reader = responseReader
+        var value = ListObjectAnnotationsOutput()
+        if let objectVersionIdHeaderValue = httpResponse.headers.value(for: "x-amz-object-version-id") {
+            value.objectVersionId = objectVersionIdHeaderValue
+        }
+        if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
+            value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        value.annotationCount = try reader["AnnotationCount"].readIfPresent()
+        value.annotationPrefix = try reader["AnnotationPrefix"].readIfPresent()
+        value.annotations = try reader["Annotations"].readListIfPresent(memberReadingClosure: S3ClientTypes.AnnotationEntry.read(from:), memberNodeInfo: "AnnotationEntry", isFlattened: false)
+        value.bucket = try reader["Bucket"].readIfPresent()
+        value.continuationToken = try reader["ContinuationToken"].readIfPresent()
+        value.key = try reader["Key"].readIfPresent()
+        value.maxAnnotationResults = try reader["MaxAnnotationResults"].readIfPresent()
+        value.nextContinuationToken = try reader["NextContinuationToken"].readIfPresent()
+        return value
+    }
+}
+
 extension ListObjectsOutput {
 
     static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> ListObjectsOutput {
@@ -20258,6 +22039,9 @@ extension ListPartsOutput {
         if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
             value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
         }
+        if let versionIdHeaderValue = httpResponse.headers.value(for: "x-amz-version-id") {
+            value.versionId = versionIdHeaderValue
+        }
         value.bucket = try reader["Bucket"].readIfPresent()
         value.checksumAlgorithm = try reader["ChecksumAlgorithm"].readIfPresent()
         value.checksumType = try reader["ChecksumType"].readIfPresent()
@@ -20307,6 +22091,13 @@ extension PutBucketCorsOutput {
 
     static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> PutBucketCorsOutput {
         return PutBucketCorsOutput()
+    }
+}
+
+extension PutBucketDefaultStorageClassOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> PutBucketDefaultStorageClassOutput {
+        return PutBucketDefaultStorageClassOutput()
     }
 }
 
@@ -20497,6 +22288,64 @@ extension PutObjectAclOutput {
     }
 }
 
+extension PutObjectAnnotationOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> PutObjectAnnotationOutput {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let reader = responseReader
+        var value = PutObjectAnnotationOutput()
+        if let checksumCRC32HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc32") {
+            value.checksumCRC32 = checksumCRC32HeaderValue
+        }
+        if let checksumCRC32CHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc32c") {
+            value.checksumCRC32C = checksumCRC32CHeaderValue
+        }
+        if let checksumCRC64NVMEHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-crc64nvme") {
+            value.checksumCRC64NVME = checksumCRC64NVMEHeaderValue
+        }
+        if let checksumMD5HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-md5") {
+            value.checksumMD5 = checksumMD5HeaderValue
+        }
+        if let checksumSHA1HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha1") {
+            value.checksumSHA1 = checksumSHA1HeaderValue
+        }
+        if let checksumSHA256HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha256") {
+            value.checksumSHA256 = checksumSHA256HeaderValue
+        }
+        if let checksumSHA512HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-sha512") {
+            value.checksumSHA512 = checksumSHA512HeaderValue
+        }
+        if let checksumTypeHeaderValue = httpResponse.headers.value(for: "x-amz-checksum-type") {
+            value.checksumType = S3ClientTypes.ChecksumType(rawValue: checksumTypeHeaderValue)
+        }
+        if let checksumXXHASH128HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash128") {
+            value.checksumXXHASH128 = checksumXXHASH128HeaderValue
+        }
+        if let checksumXXHASH3HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash3") {
+            value.checksumXXHASH3 = checksumXXHASH3HeaderValue
+        }
+        if let checksumXXHASH64HeaderValue = httpResponse.headers.value(for: "x-amz-checksum-xxhash64") {
+            value.checksumXXHASH64 = checksumXXHASH64HeaderValue
+        }
+        if let eTagHeaderValue = httpResponse.headers.value(for: "ETag") {
+            value.eTag = eTagHeaderValue
+        }
+        if let objectVersionIdHeaderValue = httpResponse.headers.value(for: "x-amz-object-version-id") {
+            value.objectVersionId = objectVersionIdHeaderValue
+        }
+        if let requestChargedHeaderValue = httpResponse.headers.value(for: "x-amz-request-charged") {
+            value.requestCharged = S3ClientTypes.RequestCharged(rawValue: requestChargedHeaderValue)
+        }
+        if let serverSideEncryptionHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption") {
+            value.serverSideEncryption = S3ClientTypes.ServerSideEncryption(rawValue: serverSideEncryptionHeaderValue)
+        }
+        value.annotationName = try reader["AnnotationName"].readIfPresent()
+        value.key = try reader["Key"].readIfPresent()
+        return value
+    }
+}
+
 extension PutObjectLegalHoldOutput {
 
     static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> PutObjectLegalHoldOutput {
@@ -20582,6 +22431,13 @@ extension SelectObjectContentOutput {
     }
 }
 
+extension UpdateBucketMetadataAnnotationTableConfigurationOutput {
+
+    static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> UpdateBucketMetadataAnnotationTableConfigurationOutput {
+        return UpdateBucketMetadataAnnotationTableConfigurationOutput()
+    }
+}
+
 extension UpdateBucketMetadataInventoryTableConfigurationOutput {
 
     static func httpOutput(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> UpdateBucketMetadataInventoryTableConfigurationOutput {
@@ -20662,6 +22518,9 @@ extension UploadPartOutput {
         if let serverSideEncryptionHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption") {
             value.serverSideEncryption = S3ClientTypes.ServerSideEncryption(rawValue: serverSideEncryptionHeaderValue)
         }
+        if let versionIdHeaderValue = httpResponse.headers.value(for: "x-amz-version-id") {
+            value.versionId = versionIdHeaderValue
+        }
         return value
     }
 }
@@ -20693,6 +22552,9 @@ extension UploadPartCopyOutput {
         }
         if let serverSideEncryptionHeaderValue = httpResponse.headers.value(for: "x-amz-server-side-encryption") {
             value.serverSideEncryption = S3ClientTypes.ServerSideEncryption(rawValue: serverSideEncryptionHeaderValue)
+        }
+        if let versionIdHeaderValue = httpResponse.headers.value(for: "x-amz-version-id") {
+            value.versionId = versionIdHeaderValue
         }
         value.copyPartResult = try reader.readIfPresent(with: S3ClientTypes.CopyPartResult.read(from:))
         return value
@@ -21054,6 +22916,22 @@ enum DeleteObjectOutputError {
     }
 }
 
+enum DeleteObjectAnnotationOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            case "NoSuchBucket": return try NoSuchBucket.makeError(baseError: baseError)
+            case "NoSuchKey": return try NoSuchKey.makeError(baseError: baseError)
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
 enum DeleteObjectsOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
@@ -21153,6 +23031,20 @@ enum GetBucketAnalyticsConfigurationOutputError {
 }
 
 enum GetBucketCorsOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
+enum GetBucketDefaultStorageClassOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
         let data = try await httpResponse.data()
@@ -21449,6 +23341,23 @@ enum GetObjectAclOutputError {
     }
 }
 
+enum GetObjectAnnotationOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            case "NoSuchAnnotation": return try NoSuchAnnotation.makeError(baseError: baseError)
+            case "NoSuchBucket": return try NoSuchBucket.makeError(baseError: baseError)
+            case "NoSuchKey": return try NoSuchKey.makeError(baseError: baseError)
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
 enum GetObjectAttributesOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
@@ -21529,6 +23438,24 @@ enum GetObjectTorrentOutputError {
         if let error = baseError.customError() { return error }
         if let error = try httpServiceError(baseError: baseError) { return error }
         switch baseError.code {
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
+enum GetPartOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            case "InvalidObjectState": return try InvalidObjectState.makeError(baseError: baseError)
+            case "NoSuchBucket": return try NoSuchBucket.makeError(baseError: baseError)
+            case "NoSuchPart": return try NoSuchPart.makeError(baseError: baseError)
+            case "NoSuchUpload": return try NoSuchUpload.makeError(baseError: baseError)
             default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
         }
     }
@@ -21676,6 +23603,23 @@ enum ListMultipartUploadsOutputError {
     }
 }
 
+enum ListObjectAnnotationsOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            case "InvalidPrefix": return try InvalidPrefix.makeError(baseError: baseError)
+            case "NoSuchBucket": return try NoSuchBucket.makeError(baseError: baseError)
+            case "NoSuchKey": return try NoSuchKey.makeError(baseError: baseError)
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
 enum ListObjectsOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
@@ -21791,6 +23735,20 @@ enum PutBucketAnalyticsConfigurationOutputError {
 }
 
 enum PutBucketCorsOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
+enum PutBucketDefaultStorageClassOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
         let data = try await httpResponse.data()
@@ -22033,6 +23991,27 @@ enum PutObjectAclOutputError {
     }
 }
 
+enum PutObjectAnnotationOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            case "AnnotationLimitExceeded": return try AnnotationLimitExceeded.makeError(baseError: baseError)
+            case "AnnotationNameTooLong": return try AnnotationNameTooLong.makeError(baseError: baseError)
+            case "InvalidAnnotationName": return try InvalidAnnotationName.makeError(baseError: baseError)
+            case "InvalidRequest": return try InvalidRequest.makeError(baseError: baseError)
+            case "NoSuchBucket": return try NoSuchBucket.makeError(baseError: baseError)
+            case "NoSuchKey": return try NoSuchKey.makeError(baseError: baseError)
+            case "UnsupportedMediaType": return try UnsupportedMediaType.makeError(baseError: baseError)
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
 enum PutObjectLegalHoldOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
@@ -22147,6 +24126,20 @@ enum SelectObjectContentOutputError {
     }
 }
 
+enum UpdateBucketMetadataAnnotationTableConfigurationOutputError {
+
+    static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
+        let data = try await httpResponse.data()
+        let responseReader = try SmithyXML.Reader.from(data: data)
+        let baseError = try ClientRuntime.RestXMLError(httpResponse: httpResponse, responseReader: responseReader, noErrorWrapping: true)
+        if let error = baseError.customError() { return error }
+        if let error = try httpServiceError(baseError: baseError) { return error }
+        switch baseError.code {
+            default: return try AWSClientRuntime.UnknownAWSHTTPServiceError.makeError(baseError: baseError)
+        }
+    }
+}
+
 enum UpdateBucketMetadataInventoryTableConfigurationOutputError {
 
     static func httpError(from httpResponse: SmithyHTTPAPI.HTTPResponse) async throws -> Swift.Error {
@@ -22241,7 +24234,6 @@ extension NoSuchUpload {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22253,7 +24245,6 @@ extension ObjectNotInActiveTierError {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22265,7 +24256,6 @@ extension BucketAlreadyExists {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22277,7 +24267,6 @@ extension BucketAlreadyOwnedByYou {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22289,7 +24278,17 @@ extension NoSuchBucket {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
+        return value
+    }
+}
+
+extension NoSuchKey {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> NoSuchKey {
+        var value = NoSuchKey()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
         return value
     }
 }
@@ -22304,19 +24303,28 @@ extension InvalidObjectState {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
 
-extension NoSuchKey {
+extension NoSuchAnnotation {
 
-    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> NoSuchKey {
-        var value = NoSuchKey()
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> NoSuchAnnotation {
+        var value = NoSuchAnnotation()
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
+        return value
+    }
+}
+
+extension NoSuchPart {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> NoSuchPart {
+        var value = NoSuchPart()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
         return value
     }
 }
@@ -22328,7 +24336,17 @@ extension NotFound {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
+        return value
+    }
+}
+
+extension InvalidPrefix {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> InvalidPrefix {
+        var value = InvalidPrefix()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
         return value
     }
 }
@@ -22340,7 +24358,6 @@ extension EncryptionTypeMismatch {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22352,7 +24369,6 @@ extension InvalidRequest {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22364,7 +24380,6 @@ extension InvalidWriteOffset {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22376,7 +24391,50 @@ extension TooManyParts {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
+        return value
+    }
+}
+
+extension AnnotationLimitExceeded {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> AnnotationLimitExceeded {
+        var value = AnnotationLimitExceeded()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
+        return value
+    }
+}
+
+extension AnnotationNameTooLong {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> AnnotationNameTooLong {
+        var value = AnnotationNameTooLong()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
+        return value
+    }
+}
+
+extension InvalidAnnotationName {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> InvalidAnnotationName {
+        var value = InvalidAnnotationName()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
+        return value
+    }
+}
+
+extension UnsupportedMediaType {
+
+    static func makeError(baseError: ClientRuntime.RestXMLError) throws -> UnsupportedMediaType {
+        var value = UnsupportedMediaType()
+        value.httpResponse = baseError.httpResponse
+        value.requestID = baseError.requestID
+        value.message = baseError.message
         return value
     }
 }
@@ -22388,7 +24446,6 @@ extension IdempotencyParameterMismatch {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22400,7 +24457,6 @@ extension ObjectAlreadyInActiveTierError {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22412,7 +24468,6 @@ extension AccessDenied {
         value.httpResponse = baseError.httpResponse
         value.requestID = baseError.requestID
         value.message = baseError.message
-        value.requestID2 = baseError.requestID2
         return value
     }
 }
@@ -22629,6 +24684,56 @@ extension S3ClientTypes.AnalyticsS3BucketDestination {
         value.bucket = try reader["Bucket"].readIfPresent() ?? ""
         value.`prefix` = try reader["Prefix"].readIfPresent()
         return value
+    }
+}
+
+extension S3ClientTypes.AnnotationEntry {
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.AnnotationEntry {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.AnnotationEntry()
+        value.annotationName = try reader["AnnotationName"].readIfPresent() ?? ""
+        value.lastModified = try reader["LastModified"].readTimestampIfPresent(format: SmithyTimestamps.TimestampFormat.dateTime) ?? SmithyTimestamps.TimestampFormatter(format: .dateTime).date(from: "1970-01-01T00:00:00Z")
+        value.eTag = try reader["ETag"].readIfPresent()
+        value.checksumAlgorithm = try reader["ChecksumAlgorithm"].readListIfPresent(memberReadingClosure: SmithyReadWrite.ReadingClosureBox<S3ClientTypes.ChecksumAlgorithm>().read(from:), memberNodeInfo: "member", isFlattened: true)
+        value.size = try reader["Size"].readIfPresent() ?? 0
+        value.replicationStatus = try reader["ReplicationStatus"].readIfPresent()
+        return value
+    }
+}
+
+extension S3ClientTypes.AnnotationTableConfiguration {
+
+    static func write(value: S3ClientTypes.AnnotationTableConfiguration?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["ConfigurationState"].write(value.configurationState)
+        try writer["EncryptionConfiguration"].write(value.encryptionConfiguration, with: S3ClientTypes.MetadataTableEncryptionConfiguration.write(value:to:))
+        try writer["Role"].write(value.role)
+    }
+}
+
+extension S3ClientTypes.AnnotationTableConfigurationResult {
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.AnnotationTableConfigurationResult {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.AnnotationTableConfigurationResult()
+        value.configurationState = try reader["ConfigurationState"].readIfPresent() ?? .sdkUnknown("")
+        value.tableStatus = try reader["TableStatus"].readIfPresent()
+        value.error = try reader["Error"].readIfPresent(with: S3ClientTypes.ErrorDetails.read(from:))
+        value.tableName = try reader["TableName"].readIfPresent()
+        value.tableArn = try reader["TableArn"].readIfPresent()
+        value.role = try reader["Role"].readIfPresent()
+        return value
+    }
+}
+
+extension S3ClientTypes.AnnotationTableConfigurationUpdates {
+
+    static func write(value: S3ClientTypes.AnnotationTableConfigurationUpdates?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["ConfigurationState"].write(value.configurationState)
+        try writer["EncryptionConfiguration"].write(value.encryptionConfiguration, with: S3ClientTypes.MetadataTableEncryptionConfiguration.write(value:to:))
+        try writer["Role"].write(value.role)
     }
 }
 
@@ -22885,6 +24990,7 @@ extension S3ClientTypes.DefaultRetention {
     static func write(value: S3ClientTypes.DefaultRetention?, to writer: SmithyXML.Writer) throws {
         guard let value else { return }
         try writer["Days"].write(value.days)
+        try writer["DefaultEventHold"].write(value.defaultEventHold, with: S3ClientTypes.EventHoldDuration.write(value:to:))
         try writer["Mode"].write(value.mode)
         try writer["Years"].write(value.years)
     }
@@ -22895,6 +25001,22 @@ extension S3ClientTypes.DefaultRetention {
         value.mode = try reader["Mode"].readIfPresent()
         value.days = try reader["Days"].readIfPresent()
         value.years = try reader["Years"].readIfPresent()
+        value.defaultEventHold = try reader["DefaultEventHold"].readIfPresent(with: S3ClientTypes.EventHoldDuration.read(from:))
+        return value
+    }
+}
+
+extension S3ClientTypes.DefaultStorageClassConfiguration {
+
+    static func write(value: S3ClientTypes.DefaultStorageClassConfiguration?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["DefaultStorageClass"].write(value.defaultStorageClass)
+    }
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.DefaultStorageClassConfiguration {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.DefaultStorageClassConfiguration()
+        value.defaultStorageClass = try reader["DefaultStorageClass"].readIfPresent() ?? .sdkUnknown("")
         return value
     }
 }
@@ -23004,12 +25126,14 @@ extension S3ClientTypes.EncryptionConfiguration {
     static func write(value: S3ClientTypes.EncryptionConfiguration?, to writer: SmithyXML.Writer) throws {
         guard let value else { return }
         try writer["ReplicaKmsKeyID"].write(value.replicaKmsKeyID)
+        try writer["UseSourceMultiRegionKey"].write(value.useSourceMultiRegionKey, with: S3ClientTypes.UseSourceMultiRegionKey.write(value:to:))
     }
 
     static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.EncryptionConfiguration {
         guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
         var value = S3ClientTypes.EncryptionConfiguration()
         value.replicaKmsKeyID = try reader["ReplicaKmsKeyID"].readIfPresent()
+        value.useSourceMultiRegionKey = try reader["UseSourceMultiRegionKey"].readIfPresent(with: S3ClientTypes.UseSourceMultiRegionKey.read(from:))
         return value
     }
 }
@@ -23071,6 +25195,23 @@ extension S3ClientTypes.EventBridgeConfiguration {
     static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.EventBridgeConfiguration {
         guard reader.hasContent || Mirror(reflecting: self).children.isEmpty else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
         return S3ClientTypes.EventBridgeConfiguration()
+    }
+}
+
+extension S3ClientTypes.EventHoldDuration {
+
+    static func write(value: S3ClientTypes.EventHoldDuration?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["Days"].write(value.days)
+        try writer["Years"].write(value.years)
+    }
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.EventHoldDuration {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.EventHoldDuration()
+        value.days = try reader["Days"].readIfPresent()
+        value.years = try reader["Years"].readIfPresent()
+        return value
     }
 }
 
@@ -23625,6 +25766,7 @@ extension S3ClientTypes.MetadataConfiguration {
 
     static func write(value: S3ClientTypes.MetadataConfiguration?, to writer: SmithyXML.Writer) throws {
         guard let value else { return }
+        try writer["AnnotationTableConfiguration"].write(value.annotationTableConfiguration, with: S3ClientTypes.AnnotationTableConfiguration.write(value:to:))
         try writer["InventoryTableConfiguration"].write(value.inventoryTableConfiguration, with: S3ClientTypes.InventoryTableConfiguration.write(value:to:))
         try writer["JournalTableConfiguration"].write(value.journalTableConfiguration, with: S3ClientTypes.JournalTableConfiguration.write(value:to:))
     }
@@ -23638,6 +25780,7 @@ extension S3ClientTypes.MetadataConfigurationResult {
         value.destinationResult = try reader["DestinationResult"].readIfPresent(with: S3ClientTypes.DestinationResult.read(from:))
         value.journalTableConfigurationResult = try reader["JournalTableConfigurationResult"].readIfPresent(with: S3ClientTypes.JournalTableConfigurationResult.read(from:))
         value.inventoryTableConfigurationResult = try reader["InventoryTableConfigurationResult"].readIfPresent(with: S3ClientTypes.InventoryTableConfigurationResult.read(from:))
+        value.annotationTableConfigurationResult = try reader["AnnotationTableConfigurationResult"].readIfPresent(with: S3ClientTypes.AnnotationTableConfigurationResult.read(from:))
         return value
     }
 }
@@ -23780,6 +25923,7 @@ extension S3ClientTypes.MultipartUpload {
         value.initiator = try reader["Initiator"].readIfPresent(with: S3ClientTypes.Initiator.read(from:))
         value.checksumAlgorithm = try reader["ChecksumAlgorithm"].readIfPresent()
         value.checksumType = try reader["ChecksumType"].readIfPresent()
+        value.versionId = try reader["VersionId"].readIfPresent()
         return value
     }
 }
@@ -23925,6 +26069,8 @@ extension S3ClientTypes.ObjectLockRetention {
 
     static func write(value: S3ClientTypes.ObjectLockRetention?, to writer: SmithyXML.Writer) throws {
         guard let value else { return }
+        try writer["EventHold"].write(value.eventHold)
+        try writer["EventHoldDuration"].write(value.eventHoldDuration, with: S3ClientTypes.EventHoldDuration.write(value:to:))
         try writer["Mode"].write(value.mode)
         try writer["RetainUntilDate"].writeTimestamp(value.retainUntilDate, format: SmithyTimestamps.TimestampFormat.dateTime)
     }
@@ -23934,6 +26080,8 @@ extension S3ClientTypes.ObjectLockRetention {
         var value = S3ClientTypes.ObjectLockRetention()
         value.mode = try reader["Mode"].readIfPresent()
         value.retainUntilDate = try reader["RetainUntilDate"].readTimestampIfPresent(format: SmithyTimestamps.TimestampFormat.dateTime)
+        value.eventHold = try reader["EventHold"].readIfPresent()
+        value.eventHoldDuration = try reader["EventHoldDuration"].readIfPresent(with: S3ClientTypes.EventHoldDuration.read(from:))
         return value
     }
 }
@@ -24312,6 +26460,7 @@ extension S3ClientTypes.ReplicationRuleAndOperator {
 
     static func write(value: S3ClientTypes.ReplicationRuleAndOperator?, to writer: SmithyXML.Writer) throws {
         guard let value else { return }
+        try writer["Not"].write(value.not, with: S3ClientTypes.ReplicationRuleNotOperator.write(value:to:))
         try writer["Prefix"].write(value.`prefix`)
         try writer["Tag"].writeList(value.tags, memberWritingClosure: S3ClientTypes.Tag.write(value:to:), memberNodeInfo: "Tag", isFlattened: true)
     }
@@ -24321,6 +26470,7 @@ extension S3ClientTypes.ReplicationRuleAndOperator {
         var value = S3ClientTypes.ReplicationRuleAndOperator()
         value.`prefix` = try reader["Prefix"].readIfPresent()
         value.tags = try reader["Tag"].readListIfPresent(memberReadingClosure: S3ClientTypes.Tag.read(from:), memberNodeInfo: "Tag", isFlattened: true)
+        value.not = try reader["Not"].readIfPresent(with: S3ClientTypes.ReplicationRuleNotOperator.read(from:))
         return value
     }
 }
@@ -24330,6 +26480,7 @@ extension S3ClientTypes.ReplicationRuleFilter {
     static func write(value: S3ClientTypes.ReplicationRuleFilter?, to writer: SmithyXML.Writer) throws {
         guard let value else { return }
         try writer["And"].write(value.and, with: S3ClientTypes.ReplicationRuleAndOperator.write(value:to:))
+        try writer["Not"].write(value.not, with: S3ClientTypes.ReplicationRuleNotOperator.write(value:to:))
         try writer["Prefix"].write(value.`prefix`)
         try writer["Tag"].write(value.tag, with: S3ClientTypes.Tag.write(value:to:))
     }
@@ -24340,6 +26491,43 @@ extension S3ClientTypes.ReplicationRuleFilter {
         value.`prefix` = try reader["Prefix"].readIfPresent()
         value.tag = try reader["Tag"].readIfPresent(with: S3ClientTypes.Tag.read(from:))
         value.and = try reader["And"].readIfPresent(with: S3ClientTypes.ReplicationRuleAndOperator.read(from:))
+        value.not = try reader["Not"].readIfPresent(with: S3ClientTypes.ReplicationRuleNotOperator.read(from:))
+        return value
+    }
+}
+
+extension S3ClientTypes.ReplicationRuleNotOperator {
+
+    static func write(value: S3ClientTypes.ReplicationRuleNotOperator?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["Or"].write(value.or, with: S3ClientTypes.ReplicationRuleOrOperator.write(value:to:))
+        try writer["Prefix"].write(value.`prefix`)
+        try writer["Tag"].write(value.tag, with: S3ClientTypes.Tag.write(value:to:))
+    }
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.ReplicationRuleNotOperator {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.ReplicationRuleNotOperator()
+        value.`prefix` = try reader["Prefix"].readIfPresent()
+        value.tag = try reader["Tag"].readIfPresent(with: S3ClientTypes.Tag.read(from:))
+        value.or = try reader["Or"].readIfPresent(with: S3ClientTypes.ReplicationRuleOrOperator.read(from:))
+        return value
+    }
+}
+
+extension S3ClientTypes.ReplicationRuleOrOperator {
+
+    static func write(value: S3ClientTypes.ReplicationRuleOrOperator?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["Prefix"].writeList(value.prefixes, memberWritingClosure: SmithyReadWrite.WritingClosures.writeString(value:to:), memberNodeInfo: "Prefix", isFlattened: true)
+        try writer["Tag"].writeList(value.tags, memberWritingClosure: S3ClientTypes.Tag.write(value:to:), memberNodeInfo: "Tag", isFlattened: true)
+    }
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.ReplicationRuleOrOperator {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.ReplicationRuleOrOperator()
+        value.prefixes = try reader["Prefix"].readListIfPresent(memberReadingClosure: SmithyReadWrite.ReadingClosures.readString(from:), memberNodeInfo: "Prefix", isFlattened: true)
+        value.tags = try reader["Tag"].readListIfPresent(memberReadingClosure: S3ClientTypes.Tag.read(from:), memberNodeInfo: "Tag", isFlattened: true)
         return value
     }
 }
@@ -24822,6 +27010,21 @@ extension S3ClientTypes.Transition {
     }
 }
 
+extension S3ClientTypes.UseSourceMultiRegionKey {
+
+    static func write(value: S3ClientTypes.UseSourceMultiRegionKey?, to writer: SmithyXML.Writer) throws {
+        guard let value else { return }
+        try writer["Status"].write(value.status)
+    }
+
+    static func read(from reader: SmithyXML.Reader) throws -> S3ClientTypes.UseSourceMultiRegionKey {
+        guard reader.hasContent else { throw SmithyReadWrite.ReaderError.requiredValueNotPresent }
+        var value = S3ClientTypes.UseSourceMultiRegionKey()
+        value.status = try reader["Status"].readIfPresent() ?? .sdkUnknown("")
+        return value
+    }
+}
+
 extension S3ClientTypes.VersioningConfiguration {
 
     static func write(value: S3ClientTypes.VersioningConfiguration?, to writer: SmithyXML.Writer) throws {
@@ -24844,6 +27047,10 @@ extension S3ClientTypes.WebsiteConfiguration {
 
 extension GetObjectInput {
     public func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> Foundation.URL? {
+        return try await self.presignURL(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> Foundation.URL? {
         let serviceName = "S3"
         let input = self
         let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
@@ -24878,9 +27085,6 @@ extension GetObjectInput {
         builder.interceptors.add(ClientRuntime.URLHostMiddleware<GetObjectInput, GetObjectOutput>())
         builder.deserialize(ClientRuntime.DeserializeMiddleware<GetObjectOutput>(GetObjectOutput.httpOutput(from:), GetObjectOutputError.httpError(from:)))
         builder.interceptors.add(ClientRuntime.LoggerMiddleware<GetObjectInput, GetObjectOutput>(clientLogMode: config.clientLogMode))
-        builder.clockSkewProvider(AWSClientRuntime.AWSClockSkewProvider.provider())
-        builder.retryStrategy(SmithyRetries.DefaultRetryStrategy(options: config.retryStrategyOptions))
-        builder.retryErrorInfoProvider(AWSClientRuntime.AWSRetryErrorInfoProvider.errorInfo(for:))
         builder.applySigner(ClientRuntime.SignerMiddleware<GetObjectOutput>())
         let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
         let endpointParamsBlock = { [config] (context: Smithy.Context) in
@@ -24889,7 +27093,10 @@ extension GetObjectInput {
         context.set(key: Smithy.AttributeKey<EndpointParams>(name: "EndpointParams"), value: endpointParamsBlock(context))
         builder.applyEndpoint(AWSClientRuntime.AWSEndpointResolverMiddleware<GetObjectOutput, EndpointParams>(paramsBlock: endpointParamsBlock, resolverBlock: { [config] in try config.endpointResolver.resolve(params: $0) }))
         builder.selectAuthScheme(ClientRuntime.AuthSchemeMiddleware<GetObjectOutput>())
-        builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsResponseMiddleware<GetObjectInput, GetObjectOutput>(validationMode: input.checksumMode?.rawValue ?? "unset", algosSupportedByOperation: ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512", "MD5", "XXHASH64", "XXHASH3", "XXHASH128"]))
+        builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsResponseMiddleware<GetObjectInput, GetObjectOutput>(validationMode: input.checksumMode?.rawValue ?? "unset", validationModeHeaderName: "x-amz-checksum-mode", algosSupportedByOperation: ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512", "MD5", "XXHASH64", "XXHASH3", "XXHASH128"]))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<GetObjectInput, GetObjectOutput>(resolver: config.awsCredentialIdentityResolver))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
         builder.serialize(GetObjectInputGETQueryItemMiddleware())
         var metricsAttributes = Smithy.Attributes()
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
@@ -24913,8 +27120,6 @@ extension GetObjectInput {
 }
 
 public struct GetObjectInputGETQueryItemMiddleware {
-    public let id: Swift.String = "GetObjectInputGETQueryItemMiddleware"
-
     public init() {}
 }
 extension GetObjectInputGETQueryItemMiddleware: Smithy.RequestMessageSerializer {
@@ -24993,8 +27198,86 @@ extension GetObjectInputGETQueryItemMiddleware: Smithy.RequestMessageSerializer 
     }
 }
 
+extension GetPartInput {
+    public func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> Foundation.URL? {
+        return try await self.presignURL(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> Foundation.URL? {
+        let serviceName = "S3"
+        let input = self
+        let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
+            throw Smithy.ClientError.unknownError("No HTTP client configured for presigned request")
+        }
+        let context = Smithy.ContextBuilder()
+                      .withMethod(value: .get)
+                      .withServiceName(value: serviceName)
+                      .withOperation(value: "getPart")
+                      .withUnsignedPayloadTrait(value: false)
+                      .withSmithyDefaultConfig(config)
+                      .withFlowType(value: .PRESIGN_URL)
+                      .withExpiration(value: expiration)
+                      .withIdentityResolver(value: config.awsCredentialIdentityResolver, schemeID: "aws.auth#sigv4a")
+                      .withIdentityResolver(value: config.s3ExpressIdentityResolver, schemeID: "aws.auth#sigv4-s3express")
+                      .withRegion(value: config.region)
+                      .withRequestChecksumCalculation(value: config.requestChecksumCalculation)
+                      .withResponseChecksumValidation(value: config.responseChecksumValidation)
+                      .withSigningName(value: "s3")
+                      .withSigningRegion(value: config.signingRegion)
+                      .withSigV4aSigningRegionSet(value: config.sigV4aSigningRegionSet)
+                      .withClientConfig(value: config as ClientRuntime.DefaultClientConfiguration)
+                      .build()
+        let builder = ClientRuntime.OrchestratorBuilder<GetPartInput, GetPartOutput, SmithyHTTPAPI.HTTPRequest, SmithyHTTPAPI.HTTPResponse>()
+        config.interceptorProviders.forEach { provider in
+            builder.interceptors.add(provider.create())
+        }
+        config.httpInterceptorProviders.forEach { provider in
+            builder.interceptors.add(provider.create())
+        }
+        builder.interceptors.add(ClientRuntime.URLPathMiddleware<GetPartInput, GetPartOutput>(GetPartInput.urlPathProvider(_:)))
+        builder.interceptors.add(ClientRuntime.URLHostMiddleware<GetPartInput, GetPartOutput>())
+        builder.deserialize(ClientRuntime.DeserializeMiddleware<GetPartOutput>(GetPartOutput.httpOutput(from:), GetPartOutputError.httpError(from:)))
+        builder.interceptors.add(ClientRuntime.LoggerMiddleware<GetPartInput, GetPartOutput>(clientLogMode: config.clientLogMode))
+        builder.applySigner(ClientRuntime.SignerMiddleware<GetPartOutput>())
+        let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
+        let endpointParamsBlock = { [config] (context: Smithy.Context) in
+            EndpointParams(accelerate: config.accelerate ?? false, bucket: input.bucket, disableMultiRegionAccessPoints: config.disableMultiRegionAccessPoints ?? false, disableS3ExpressSessionAuth: config.disableS3ExpressSessionAuth, endpoint: configuredEndpoint, forcePathStyle: config.forcePathStyle ?? false, key: input.key, region: config.region, useArnRegion: config.useArnRegion, useDualStack: config.useDualStack ?? false, useFIPS: config.useFIPS ?? false, useGlobalEndpoint: config.useGlobalEndpoint ?? false)
+        }
+        context.set(key: Smithy.AttributeKey<EndpointParams>(name: "EndpointParams"), value: endpointParamsBlock(context))
+        builder.applyEndpoint(AWSClientRuntime.AWSEndpointResolverMiddleware<GetPartOutput, EndpointParams>(paramsBlock: endpointParamsBlock, resolverBlock: { [config] in try config.endpointResolver.resolve(params: $0) }))
+        builder.selectAuthScheme(ClientRuntime.AuthSchemeMiddleware<GetPartOutput>())
+        builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsResponseMiddleware<GetPartInput, GetPartOutput>(validationMode: input.checksumMode?.rawValue ?? "unset", validationModeHeaderName: "x-amz-checksum-mode", algosSupportedByOperation: ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512", "MD5", "XXHASH64", "XXHASH3", "XXHASH128"]))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<GetPartInput, GetPartOutput>(resolver: config.awsCredentialIdentityResolver))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
+        builder.serialize(ClientRuntime.QueryItemMiddleware<GetPartInput, GetPartOutput>(GetPartInput.queryItemProvider(_:)))
+        var metricsAttributes = Smithy.Attributes()
+        metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
+        metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.method, value: "GetPart")
+        let op = builder.attributes(context)
+            .telemetry(ClientRuntime.OrchestratorTelemetry(
+                telemetryProvider: config.telemetryProvider,
+                metricsAttributes: metricsAttributes,
+                meterScope: serviceName,
+                tracerScope: serviceName
+            ))
+            .executeRequest(client)
+            .build()
+        return try await op.presignRequest(input: input).endpoint.url
+    }
+
+    @available(*, deprecated, message: "Use presignURL(config: S3Client.S3ClientConfig, expiration:) instead")
+    public func presignURL(config: S3Client.S3ClientConfiguration, expiration: Foundation.TimeInterval) async throws -> Foundation.URL? {
+        return try await self.presignURL(config: config.toSendable(), expiration: expiration)
+    }
+}
+
 extension PutObjectInput {
     public func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> Foundation.URL? {
+        return try await self.presignURL(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> Foundation.URL? {
         let serviceName = "S3"
         let input = self
         let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
@@ -25029,9 +27312,6 @@ extension PutObjectInput {
         builder.interceptors.add(ClientRuntime.URLHostMiddleware<PutObjectInput, PutObjectOutput>())
         builder.deserialize(ClientRuntime.DeserializeMiddleware<PutObjectOutput>(PutObjectOutput.httpOutput(from:), PutObjectOutputError.httpError(from:)))
         builder.interceptors.add(ClientRuntime.LoggerMiddleware<PutObjectInput, PutObjectOutput>(clientLogMode: config.clientLogMode))
-        builder.clockSkewProvider(AWSClientRuntime.AWSClockSkewProvider.provider())
-        builder.retryStrategy(SmithyRetries.DefaultRetryStrategy(options: config.retryStrategyOptions))
-        builder.retryErrorInfoProvider(AWSClientRuntime.AWSRetryErrorInfoProvider.errorInfo(for:))
         builder.applySigner(ClientRuntime.SignerMiddleware<PutObjectOutput>())
         let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
         let endpointParamsBlock = { [config] (context: Smithy.Context) in
@@ -25042,6 +27322,9 @@ extension PutObjectInput {
         builder.selectAuthScheme(ClientRuntime.AuthSchemeMiddleware<PutObjectOutput>())
         builder.interceptors.add(AWSClientRuntime.AWSS3ErrorWith200StatusXMLMiddleware<PutObjectInput, PutObjectOutput>())
         builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsRequestMiddleware<PutObjectInput, PutObjectOutput>(requestChecksumRequired: false, checksumAlgorithm: input.checksumAlgorithm?.rawValue, checksumAlgoHeaderName: "x-amz-sdk-checksum-algorithm"))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<PutObjectInput, PutObjectOutput>(resolver: config.awsCredentialIdentityResolver))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
         builder.serialize(PutObjectPresignedURLMiddleware())
         var metricsAttributes = Smithy.Attributes()
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
@@ -25065,8 +27348,6 @@ extension PutObjectInput {
 }
 
 public struct PutObjectPresignedURLMiddleware {
-    public let id: Swift.String = "PutObjectPresignedURLMiddleware"
-
     public init() {}
 }
 extension PutObjectPresignedURLMiddleware: Smithy.RequestMessageSerializer {
@@ -25087,6 +27368,10 @@ extension PutObjectPresignedURLMiddleware: Smithy.RequestMessageSerializer {
 
 extension UploadPartInput {
     public func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> Foundation.URL? {
+        return try await self.presignURL(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presignURL(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> Foundation.URL? {
         let serviceName = "S3"
         let input = self
         let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
@@ -25121,9 +27406,6 @@ extension UploadPartInput {
         builder.interceptors.add(ClientRuntime.URLHostMiddleware<UploadPartInput, UploadPartOutput>())
         builder.deserialize(ClientRuntime.DeserializeMiddleware<UploadPartOutput>(UploadPartOutput.httpOutput(from:), UploadPartOutputError.httpError(from:)))
         builder.interceptors.add(ClientRuntime.LoggerMiddleware<UploadPartInput, UploadPartOutput>(clientLogMode: config.clientLogMode))
-        builder.clockSkewProvider(AWSClientRuntime.AWSClockSkewProvider.provider())
-        builder.retryStrategy(SmithyRetries.DefaultRetryStrategy(options: config.retryStrategyOptions))
-        builder.retryErrorInfoProvider(AWSClientRuntime.AWSRetryErrorInfoProvider.errorInfo(for:))
         builder.applySigner(ClientRuntime.SignerMiddleware<UploadPartOutput>())
         let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
         let endpointParamsBlock = { [config] (context: Smithy.Context) in
@@ -25134,6 +27416,9 @@ extension UploadPartInput {
         builder.selectAuthScheme(ClientRuntime.AuthSchemeMiddleware<UploadPartOutput>())
         builder.interceptors.add(AWSClientRuntime.AWSS3ErrorWith200StatusXMLMiddleware<UploadPartInput, UploadPartOutput>())
         builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsRequestMiddleware<UploadPartInput, UploadPartOutput>(requestChecksumRequired: false, checksumAlgorithm: input.checksumAlgorithm?.rawValue, checksumAlgoHeaderName: "x-amz-sdk-checksum-algorithm"))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<UploadPartInput, UploadPartOutput>(resolver: config.awsCredentialIdentityResolver))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
         builder.serialize(ClientRuntime.QueryItemMiddleware<UploadPartInput, UploadPartOutput>(UploadPartInput.queryItemProvider(_:)))
         var metricsAttributes = Smithy.Attributes()
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
@@ -25158,6 +27443,10 @@ extension UploadPartInput {
 
 extension GetObjectInput {
     public func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> SmithyHTTPAPI.HTTPRequest? {
+        return try await self.presign(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> SmithyHTTPAPI.HTTPRequest? {
         let serviceName = "S3"
         let input = self
         let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
@@ -25194,9 +27483,6 @@ extension GetObjectInput {
         builder.serialize(ClientRuntime.QueryItemMiddleware<GetObjectInput, GetObjectOutput>(GetObjectInput.queryItemProvider(_:)))
         builder.deserialize(ClientRuntime.DeserializeMiddleware<GetObjectOutput>(GetObjectOutput.httpOutput(from:), GetObjectOutputError.httpError(from:)))
         builder.interceptors.add(ClientRuntime.LoggerMiddleware<GetObjectInput, GetObjectOutput>(clientLogMode: config.clientLogMode))
-        builder.clockSkewProvider(AWSClientRuntime.AWSClockSkewProvider.provider())
-        builder.retryStrategy(SmithyRetries.DefaultRetryStrategy(options: config.retryStrategyOptions))
-        builder.retryErrorInfoProvider(AWSClientRuntime.AWSRetryErrorInfoProvider.errorInfo(for:))
         builder.applySigner(ClientRuntime.SignerMiddleware<GetObjectOutput>())
         let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
         let endpointParamsBlock = { [config] (context: Smithy.Context) in
@@ -25205,10 +27491,13 @@ extension GetObjectInput {
         context.set(key: Smithy.AttributeKey<EndpointParams>(name: "EndpointParams"), value: endpointParamsBlock(context))
         builder.applyEndpoint(AWSClientRuntime.AWSEndpointResolverMiddleware<GetObjectOutput, EndpointParams>(paramsBlock: endpointParamsBlock, resolverBlock: { [config] in try config.endpointResolver.resolve(params: $0) }))
         builder.selectAuthScheme(ClientRuntime.AuthSchemeMiddleware<GetObjectOutput>())
-        builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsResponseMiddleware<GetObjectInput, GetObjectOutput>(validationMode: input.checksumMode?.rawValue ?? "unset", algosSupportedByOperation: ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512", "MD5", "XXHASH64", "XXHASH3", "XXHASH128"]))
+        builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsResponseMiddleware<GetObjectInput, GetObjectOutput>(validationMode: input.checksumMode?.rawValue ?? "unset", validationModeHeaderName: "x-amz-checksum-mode", algosSupportedByOperation: ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512", "MD5", "XXHASH64", "XXHASH3", "XXHASH128"]))
         builder.interceptors.add(AWSClientRuntime.AmzSdkInvocationIdMiddleware<GetObjectInput, GetObjectOutput>())
-        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<GetObjectInput, GetObjectOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase))
+        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<GetObjectInput, GetObjectOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase, socketTimeout: config.httpClientConfiguration.socketTimeout, isStreaming: true))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<GetObjectInput, GetObjectOutput>(resolver: config.awsCredentialIdentityResolver))
         builder.interceptors.add(AWSClientRuntime.UserAgentMiddleware<GetObjectInput, GetObjectOutput>(serviceID: serviceName, version: S3Client.version, config: config))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
         var metricsAttributes = Smithy.Attributes()
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.method, value: "GetObject")
@@ -25230,8 +27519,90 @@ extension GetObjectInput {
     }
 }
 
+extension GetPartInput {
+    public func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> SmithyHTTPAPI.HTTPRequest? {
+        return try await self.presign(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> SmithyHTTPAPI.HTTPRequest? {
+        let serviceName = "S3"
+        let input = self
+        let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
+            throw Smithy.ClientError.unknownError("No HTTP client configured for presigned request")
+        }
+        let context = Smithy.ContextBuilder()
+                      .withMethod(value: .get)
+                      .withServiceName(value: serviceName)
+                      .withOperation(value: "getPart")
+                      .withUnsignedPayloadTrait(value: false)
+                      .withSmithyDefaultConfig(config)
+                      .withFlowType(value: .PRESIGN_REQUEST)
+                      .withExpiration(value: expiration)
+                      .withIdentityResolver(value: config.awsCredentialIdentityResolver, schemeID: "aws.auth#sigv4a")
+                      .withIdentityResolver(value: config.s3ExpressIdentityResolver, schemeID: "aws.auth#sigv4-s3express")
+                      .withRegion(value: config.region)
+                      .withRequestChecksumCalculation(value: config.requestChecksumCalculation)
+                      .withResponseChecksumValidation(value: config.responseChecksumValidation)
+                      .withSigningName(value: "s3")
+                      .withSigningRegion(value: config.signingRegion)
+                      .withSigV4aSigningRegionSet(value: config.sigV4aSigningRegionSet)
+                      .withClientConfig(value: config as ClientRuntime.DefaultClientConfiguration)
+                      .build()
+        let builder = ClientRuntime.OrchestratorBuilder<GetPartInput, GetPartOutput, SmithyHTTPAPI.HTTPRequest, SmithyHTTPAPI.HTTPResponse>()
+        config.interceptorProviders.forEach { provider in
+            builder.interceptors.add(provider.create())
+        }
+        config.httpInterceptorProviders.forEach { provider in
+            builder.interceptors.add(provider.create())
+        }
+        builder.interceptors.add(ClientRuntime.URLPathMiddleware<GetPartInput, GetPartOutput>(GetPartInput.urlPathProvider(_:)))
+        builder.interceptors.add(ClientRuntime.URLHostMiddleware<GetPartInput, GetPartOutput>())
+        builder.serialize(ClientRuntime.HeaderMiddleware<GetPartInput, GetPartOutput>(GetPartInput.headerProvider(_:)))
+        builder.serialize(ClientRuntime.QueryItemMiddleware<GetPartInput, GetPartOutput>(GetPartInput.queryItemProvider(_:)))
+        builder.deserialize(ClientRuntime.DeserializeMiddleware<GetPartOutput>(GetPartOutput.httpOutput(from:), GetPartOutputError.httpError(from:)))
+        builder.interceptors.add(ClientRuntime.LoggerMiddleware<GetPartInput, GetPartOutput>(clientLogMode: config.clientLogMode))
+        builder.applySigner(ClientRuntime.SignerMiddleware<GetPartOutput>())
+        let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
+        let endpointParamsBlock = { [config] (context: Smithy.Context) in
+            EndpointParams(accelerate: config.accelerate ?? false, bucket: input.bucket, disableMultiRegionAccessPoints: config.disableMultiRegionAccessPoints ?? false, disableS3ExpressSessionAuth: config.disableS3ExpressSessionAuth, endpoint: configuredEndpoint, forcePathStyle: config.forcePathStyle ?? false, key: input.key, region: config.region, useArnRegion: config.useArnRegion, useDualStack: config.useDualStack ?? false, useFIPS: config.useFIPS ?? false, useGlobalEndpoint: config.useGlobalEndpoint ?? false)
+        }
+        context.set(key: Smithy.AttributeKey<EndpointParams>(name: "EndpointParams"), value: endpointParamsBlock(context))
+        builder.applyEndpoint(AWSClientRuntime.AWSEndpointResolverMiddleware<GetPartOutput, EndpointParams>(paramsBlock: endpointParamsBlock, resolverBlock: { [config] in try config.endpointResolver.resolve(params: $0) }))
+        builder.selectAuthScheme(ClientRuntime.AuthSchemeMiddleware<GetPartOutput>())
+        builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsResponseMiddleware<GetPartInput, GetPartOutput>(validationMode: input.checksumMode?.rawValue ?? "unset", validationModeHeaderName: "x-amz-checksum-mode", algosSupportedByOperation: ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512", "MD5", "XXHASH64", "XXHASH3", "XXHASH128"]))
+        builder.interceptors.add(AWSClientRuntime.AmzSdkInvocationIdMiddleware<GetPartInput, GetPartOutput>())
+        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<GetPartInput, GetPartOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase, socketTimeout: config.httpClientConfiguration.socketTimeout, isStreaming: true))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<GetPartInput, GetPartOutput>(resolver: config.awsCredentialIdentityResolver))
+        builder.interceptors.add(AWSClientRuntime.UserAgentMiddleware<GetPartInput, GetPartOutput>(serviceID: serviceName, version: S3Client.version, config: config))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
+        var metricsAttributes = Smithy.Attributes()
+        metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
+        metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.method, value: "GetPart")
+        let op = builder.attributes(context)
+            .telemetry(ClientRuntime.OrchestratorTelemetry(
+                telemetryProvider: config.telemetryProvider,
+                metricsAttributes: metricsAttributes,
+                meterScope: serviceName,
+                tracerScope: serviceName
+            ))
+            .executeRequest(client)
+            .build()
+        return try await op.presignRequest(input: input)
+    }
+
+    @available(*, deprecated, message: "Use presign(config: S3Client.S3ClientConfig, expiration:) instead")
+    public func presign(config: S3Client.S3ClientConfiguration, expiration: Foundation.TimeInterval) async throws -> SmithyHTTPAPI.HTTPRequest? {
+        return try await self.presign(config: config.toSendable(), expiration: expiration)
+    }
+}
+
 extension PutObjectInput {
     public func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> SmithyHTTPAPI.HTTPRequest? {
+        return try await self.presign(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> SmithyHTTPAPI.HTTPRequest? {
         let serviceName = "S3"
         let input = self
         let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
@@ -25271,9 +27642,6 @@ extension PutObjectInput {
         builder.interceptors.add(ClientRuntime.ContentLengthMiddleware<PutObjectInput, PutObjectOutput>())
         builder.deserialize(ClientRuntime.DeserializeMiddleware<PutObjectOutput>(PutObjectOutput.httpOutput(from:), PutObjectOutputError.httpError(from:)))
         builder.interceptors.add(ClientRuntime.LoggerMiddleware<PutObjectInput, PutObjectOutput>(clientLogMode: config.clientLogMode))
-        builder.clockSkewProvider(AWSClientRuntime.AWSClockSkewProvider.provider())
-        builder.retryStrategy(SmithyRetries.DefaultRetryStrategy(options: config.retryStrategyOptions))
-        builder.retryErrorInfoProvider(AWSClientRuntime.AWSRetryErrorInfoProvider.errorInfo(for:))
         builder.applySigner(ClientRuntime.SignerMiddleware<PutObjectOutput>())
         let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
         let endpointParamsBlock = { [config] (context: Smithy.Context) in
@@ -25285,8 +27653,11 @@ extension PutObjectInput {
         builder.interceptors.add(AWSClientRuntime.AWSS3ErrorWith200StatusXMLMiddleware<PutObjectInput, PutObjectOutput>())
         builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsRequestMiddleware<PutObjectInput, PutObjectOutput>(requestChecksumRequired: false, checksumAlgorithm: input.checksumAlgorithm?.rawValue, checksumAlgoHeaderName: "x-amz-sdk-checksum-algorithm"))
         builder.interceptors.add(AWSClientRuntime.AmzSdkInvocationIdMiddleware<PutObjectInput, PutObjectOutput>())
-        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<PutObjectInput, PutObjectOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase))
+        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<PutObjectInput, PutObjectOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase, socketTimeout: config.httpClientConfiguration.socketTimeout, isStreaming: true))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<PutObjectInput, PutObjectOutput>(resolver: config.awsCredentialIdentityResolver))
         builder.interceptors.add(AWSClientRuntime.UserAgentMiddleware<PutObjectInput, PutObjectOutput>(serviceID: serviceName, version: S3Client.version, config: config))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
         var metricsAttributes = Smithy.Attributes()
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.method, value: "PutObject")
@@ -25310,6 +27681,10 @@ extension PutObjectInput {
 
 extension UploadPartInput {
     public func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval) async throws -> SmithyHTTPAPI.HTTPRequest? {
+        return try await self.presign(config: config, expiration: expiration, clientSkew: nil)
+    }
+
+    internal func presign(config: S3Client.S3ClientConfig, expiration: Foundation.TimeInterval, clientSkew: ClientRuntime.ClientSkew?) async throws -> SmithyHTTPAPI.HTTPRequest? {
         let serviceName = "S3"
         let input = self
         let client: (SmithyHTTPAPI.HTTPRequest, Smithy.Context) async throws -> SmithyHTTPAPI.HTTPResponse = { (_, _) in
@@ -25349,9 +27724,6 @@ extension UploadPartInput {
         builder.interceptors.add(ClientRuntime.ContentLengthMiddleware<UploadPartInput, UploadPartOutput>())
         builder.deserialize(ClientRuntime.DeserializeMiddleware<UploadPartOutput>(UploadPartOutput.httpOutput(from:), UploadPartOutputError.httpError(from:)))
         builder.interceptors.add(ClientRuntime.LoggerMiddleware<UploadPartInput, UploadPartOutput>(clientLogMode: config.clientLogMode))
-        builder.clockSkewProvider(AWSClientRuntime.AWSClockSkewProvider.provider())
-        builder.retryStrategy(SmithyRetries.DefaultRetryStrategy(options: config.retryStrategyOptions))
-        builder.retryErrorInfoProvider(AWSClientRuntime.AWSRetryErrorInfoProvider.errorInfo(for:))
         builder.applySigner(ClientRuntime.SignerMiddleware<UploadPartOutput>())
         let configuredEndpoint = try config.endpoint ?? AWSClientRuntime.AWSClientConfigDefaultsProvider.configuredEndpoint("S3", config.ignoreConfiguredEndpointURLs)
         let endpointParamsBlock = { [config] (context: Smithy.Context) in
@@ -25363,8 +27735,11 @@ extension UploadPartInput {
         builder.interceptors.add(AWSClientRuntime.AWSS3ErrorWith200StatusXMLMiddleware<UploadPartInput, UploadPartOutput>())
         builder.interceptors.add(AWSClientRuntime.FlexibleChecksumsRequestMiddleware<UploadPartInput, UploadPartOutput>(requestChecksumRequired: false, checksumAlgorithm: input.checksumAlgorithm?.rawValue, checksumAlgoHeaderName: "x-amz-sdk-checksum-algorithm"))
         builder.interceptors.add(AWSClientRuntime.AmzSdkInvocationIdMiddleware<UploadPartInput, UploadPartOutput>())
-        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<UploadPartInput, UploadPartOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase))
+        builder.interceptors.add(AWSClientRuntime.AmzSdkRequestMiddleware<UploadPartInput, UploadPartOutput>(maxRetries: config.retryStrategyOptions.maxRetriesBase, socketTimeout: config.httpClientConfiguration.socketTimeout, isStreaming: true))
+        builder.interceptors.add(AWSSDKIdentity.CredentialInvalidationInterceptor<UploadPartInput, UploadPartOutput>(resolver: config.awsCredentialIdentityResolver))
         builder.interceptors.add(AWSClientRuntime.UserAgentMiddleware<UploadPartInput, UploadPartOutput>(serviceID: serviceName, version: S3Client.version, config: config))
+        builder.clientSkew(clientSkew)
+        builder.clockSkewErrorClassifier(AWSClientRuntime.AWSClockSkewErrorClassifier.classifier())
         var metricsAttributes = Smithy.Attributes()
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.service, value: "S3")
         metricsAttributes.set(key: ClientRuntime.OrchestratorMetricsAttributesKeys.method, value: "UploadPart")

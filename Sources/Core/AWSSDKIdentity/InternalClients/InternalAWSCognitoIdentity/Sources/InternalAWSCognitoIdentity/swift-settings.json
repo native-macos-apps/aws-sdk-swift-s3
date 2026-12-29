@@ -1,0 +1,8 @@
+{
+    "service": "com.amazonaws.cognitoidentity#AWSCognitoIdentityService",
+    "internalClient": true,
+    "operations": [
+        "com.amazonaws.cognitoidentity#GetId",
+        "com.amazonaws.cognitoidentity#GetCredentialsForIdentity"
+    ]
+}
