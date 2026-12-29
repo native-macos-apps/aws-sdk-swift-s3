@@ -25,7 +25,7 @@ else
 fi
 [[ -d Sources/Services/AWSS3 && "$(ls Sources/Services)" == AWSS3 ]]
 swift package dump-package > "$tmp/manifest.json"
-python3 "$root/scripts/verify.py" "$tmp/manifest.json"
+python3 "$root/scripts/verify.py" "$tmp/manifest.json" --bundle-models
 for file in Package.swift LICENSE NOTICE THIRD-PARTY-LICENSES; do
     test -f "$file"
 done

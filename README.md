@@ -38,11 +38,14 @@ swift build --target AWSS3
 swift test --filter DataExtensionTests
 ```
 
+For targets using Smithy code generation, sync copies the referenced model
+next to `swift-settings.json` as `model.json` and removes the external
+`modelPath`. Both inputs travel with the target in the published Sources tree.
+
 The sync script runs the upstream development utility `scripts/trim-sdk.sh`
 when available. Older tags use their own Swift CLI generators after removing
 other public service directories. CI checks the service list and builds the
 client. The runtime smoke tests do not contact S3 or validate live transfers.
 
 Upstream source is distributed under Apache-2.0. See LICENSE, NOTICE and
-THIRD-PARTY-LICENSES. Only the service selection and generated files differ
-from the full upstream distribution.
+THIRD-PARTY-LICENSES.
