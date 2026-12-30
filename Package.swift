@@ -15,7 +15,7 @@ import PackageDescription
 
 // MARK: - Dynamic Content
 
-let clientRuntimeVersion: Version = "0.281.0"
+let clientRuntimeVersion: Version = "0.282.0"
 let crtVersion: Version = "0.64.3"
 
 let excludeRuntimeUnitTests = false
@@ -31,7 +31,7 @@ private let serviceClientData: [ServiceClientData] = [
     .init(
         "InternalAWSCognitoIdentity",
         "cognito-identity.json",
-        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyAWSJSON, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyRetries, .SmithyRetriesAPI],
+        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyAWSJSON, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyRetries, .SmithyRetriesAPI, .SmithySerialization],
         .internalUse
     ),
     .init(
@@ -49,7 +49,7 @@ private let serviceClientData: [ServiceClientData] = [
     .init(
         "InternalAWSSTS",
         "sts.json",
-        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyAWSQuery, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyRetries, .SmithyRetriesAPI],
+        [.AWSClientRuntime, .AWSSDKChecksums, .AWSSDKHTTPAuth, .ClientRuntime, .Smithy, .SmithyAWSQuery, .SmithyHTTPAPI, .SmithyHTTPAuthAPI, .SmithyIdentity, .SmithyRetries, .SmithyRetriesAPI, .SmithySerialization],
         .internalUse
     ),
     .init(
@@ -103,6 +103,7 @@ extension Target.Dependency {
     static var SmithyReadWrite: Self { .product(name: "SmithyReadWrite", package: "smithy-swift") }
     static var SmithyRetries: Self { .product(name: "SmithyRetries", package: "smithy-swift") }
     static var SmithyRetriesAPI: Self { .product(name: "SmithyRetriesAPI", package: "smithy-swift") }
+    static var SmithySerialization: Self { .product(name: "SmithySerialization", package: "smithy-swift") }
     static var SmithyStreams: Self { .product(name: "SmithyStreams", package: "smithy-swift") }
     static var SmithyTestUtil: Self { .product(name: "SmithyTestUtil", package: "smithy-swift") }
     static var SmithyTimestamps: Self { .product(name: "SmithyTimestamps", package: "smithy-swift") }
